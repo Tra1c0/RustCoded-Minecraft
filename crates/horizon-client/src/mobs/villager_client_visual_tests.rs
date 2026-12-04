@@ -89,3 +89,64 @@ fn profession_cache_names_remain_borrowed_after_interner_limit() {
     );
     assert!(texture(&ProfessionState::None, false).is_none());
 }
+
+/// `VillagerProfessionLayer`'s rule, read from the textures' `villager.hat` metadata through the
+/// resource view: the type layer keeps its hat under a profession hat of `none`, or of
+/// `partial` when the type's own hat isn't `full`; a `full` profession hat always hides it.
+/// Vanilla's own files: the farmer's hat is `full`, the butcher's `partial`, the desert and
+/// snow types' `full`, the other types have none.
+#[test]
+fn profession_hats_hide_the_type_hat_as_their_metadata_says() {
+    let table = ResolvedProfessions::vanilla();
+    // Vanilla's indices: profession 5 is the farmer, type 0 plains and 1 desert.
+    let (farmer, plains, desert) = (ProfessionState::Vanilla(5), 0, 1);
+    for (zombie, folder) in [(false, "entity/villager"), (true, "entity/zombie_villager")] {
+        for (profession_hat, type_hat, shown) in [
+            ("none", "none", true),
+            ("none", "partial", true),
+            ("none", "full", true),
+            ("partial", "none", true),
+            ("partial", "partial", true),
+            ("partial", "full", false),
+            ("full", "none", false),
+            ("full", "partial", false),
+            ("full", "full", false),
+        ] {
+            let png = |path: &str| {
+                (
+                    format!("assets/minecraft/textures/{folder}/{path}.png"),
+                    Resource::bytes(vec![]),
+                )
+            };
+            let hat = |path: &str, hat: &str| {
+                (
+                    format!("assets/minecraft/textures/{folder}/{path}.png.mcmeta"),
+                    Resource::bytes(format!(r#"{{"villager":{{"hat":"{hat}"}}}}"#).into_bytes()),
+                )
+            };
+            // Plains has no metadata: no hat of its own.
+            let source = ResourceSource::indexed(std::collections::BTreeMap::from([
+                png("type/plains"),
+                png("type/desert"),
+                hat("type/desert", type_hat),
+                png("profession/farmer"),
+                hat("profession/farmer", profession_hat),
+            ]));
+            install(&table, &VillagerHats::load(&source));
+            assert_eq!(
+                type_hat_shown(&farmer, zombie, desert),
+                shown,
+                "{folder}: profession {profession_hat}, type {type_hat}"
+            );
+            assert_eq!(
+                type_hat_shown(&farmer, zombie, plains),
+                profession_hat != "full",
+                "{folder}: profession {profession_hat}, plains"
+            );
+            // The other species' files are not this one's.
+            assert!(type_hat_shown(&farmer, !zombie, desert), "{folder}");
+            // No profession: no profession layer, the type keeps its hat.
+            assert!(type_hat_shown(&ProfessionState::None, zombie, desert));
+        }
+    }
+}

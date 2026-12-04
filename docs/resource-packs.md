@@ -67,7 +67,7 @@ harness named checks that loader against vanilla).
 | Grass, foliage and dry foliage colours | `textures/colormap/` | works | `biome.rs` reads the overlay; `test_section_mesh_parity` checks the tints |
 | Entity textures and variants | `textures/entity/` | works | `test_entity_model_parity`, loaded from the overlay |
 | Block entities: chests, signs, beds, banners, shields, shulker boxes, decorated pots | `atlases/`, `textures/entity/` | works | `test_block_entity_render_parity` |
-| Villager hats | `*.png.mcmeta` `villager` | **no** | the type layer's hat is always drawn; vanilla hides it under a profession hat marked `full`/`partial` |
+| Villager hats | `*.png.mcmeta` `villager` | works | `mobs::villager_hats` reads `villager.hat` of the villagers' and zombie villagers' type and profession textures through the resource view, again on a pack reload; the type layer draws without its head wear under a profession hat marked `full`, or `partial` over a type marked `full` (`villager_client` unit test `profession_hats_hide_the_type_hat_as_their_metadata_says`; daily tests compare the result with vanilla's exported `*_no_hat` models) |
 | Equipment (armour, horse/llama/wolf/nautilus armour, wings, dyeable layers) | `equipment/`, `textures/entity/equipment/` | works | `game/entities/armor_stands.rs`, `mobs/render.rs` read the overlay |
 | Armour trims on items | `atlases/items.json`, `textures/trims/items/` | works | `paletted_permutations` (`atlas_sources.rs` tests) |
 | Armour trims on worn armour | `textures/trims/entity/`, `textures/palettes/`, `palette` metadata | works | `trims.rs` (`PalettedTextureManager`), drawn by `game/armor_stands.rs` and the mob renderer |
@@ -84,10 +84,9 @@ harness named checks that loader against vanilla).
 | OptiFine / CIT Resewn custom item textures (`type=item`: `texture`, `model`, `texture.<name>`, `model.<name>`; `type=armor`: `texture`, `texture.<layer>` with the pre-1.21.2 layer names such as `diamond_layer_1`, `leather_layer_2_overlay`; `type=elytra`: `texture`; `type=enchantment` layers on GUI items; `useGlint=false` in `cit.properties`, which removes vanilla's glint from items) | `optifine/cit/`, `mcpatcher/cit/`, `citresewn/cit/` | partly | `item_render/cit.rs`, `cit_armor.rs`, `cit_glint.rs` and `hud/cit_glint.rs` tests; enchantment layers on held, dropped, framed and worn items, and `anim/` glints, come later; special renderers (heads, shields, banners) keep their vanilla look; only players and armour stands wear CIT armour and elytra, other mobs keep vanilla's; worn trims are unchanged; armour textures above 1024x512 (16 times vanilla's 64x32) draw vanilla |
 | GPU warn list, regional compliance | `gpu_warnlist.json`, `regional_compliancies.json` | n/a | OpenGL driver warnings and play-time notices for some regions; not used |
 
-Summary: 50 rows; 42 work, 6 partly (OptiFine/EMF entity models, random entity textures, connected textures,
-emissive textures, CIT, core shaders), 1 doesn't (villager hats), 1 doesn't apply. Every vanilla loader in the list
-above reads the pack but the villager hats; what is left is them and the core shaders, plus the OptiFine-format
-extras.
+Summary: 50 rows; 43 work, 6 partly (OptiFine/EMF entity models, random entity textures, connected textures,
+emissive textures, CIT, core shaders), 1 doesn't apply. Every vanilla loader in the list above reads the pack; what
+is left is the core shaders, plus the OptiFine-format extras.
 
 ## Gaps and their work
 
