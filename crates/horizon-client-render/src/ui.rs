@@ -2448,7 +2448,7 @@ mod tests {
         draw_sprite(
             &mut batch,
             sprite(100, 100),
-            Some(n),
+            Some(Scaling::NineSlice(n)),
             [10.0, 10.0, 160.0, 26.0],
             u32::MAX,
         );
