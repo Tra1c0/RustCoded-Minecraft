@@ -130,11 +130,35 @@ pub fn read_metadata(root: &ResourceSource) -> UiMetadata {
 }
 /// The sprite's `gui.scaling`, when its `.png.mcmeta` has one.
 fn scaling_metadata(sprite: &str) -> Option<Scaling> {
+    let local = THREAD_SCALING.with(|t| t.borrow().as_ref().map(|m| m.get(sprite).copied()));
+    if let Some(found) = local {
+        return found;
+    }
     SCALING
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(|m| m.get(sprite).copied())
+}
+thread_local! {
+    /// Metadata [`with_metadata`] puts in use on one thread, over [`SCALING`].
+    static THREAD_SCALING: std::cell::RefCell<Option<HashMap<String, Scaling>>> =
+        const { std::cell::RefCell::new(None) };
+}
+/// Runs `f` with `metadata` in use on this thread alone, in place of what
+/// [`set_metadata`] put in use for the process, which other threads keep
+/// seeing: for tests (also other crates') that draw GUI sprites with a pack's
+/// `gui.scaling` while other tests run beside them.
+pub fn with_metadata<R>(metadata: UiMetadata, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<HashMap<String, Scaling>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            THREAD_SCALING.with(|t| *t.borrow_mut() = previous);
+        }
+    }
+    let _restore = Restore(THREAD_SCALING.with(|t| t.borrow_mut().replace(metadata.0)));
+    f()
 }
 /// The sprite's `gui.scaling` for [`nine_slice`]; without any (no resources
 /// loaded), nine-sliced at its GUI size with the widgets' usual borders.
@@ -2609,6 +2633,45 @@ mod tests {
             u32::MAX,
         );
         assert_eq!(quads(&batch).len(), 200);
+    }
+    /// A pack's `button.png` with `"type": "tile"` (16 × 16) drawn as the title screen's and
+    /// every menu's buttons are, through [`nine_slice`] under the vanilla sprite's name, at the
+    /// size the atlas gives it (vanilla's 200 × 20 GUI pixels, whatever the pack's texture):
+    /// 13 columns, the last cut to 8, and 2 rows, the last cut to 4. Another thread's metadata
+    /// (none here: this test's own) doesn't change it.
+    #[test]
+    fn a_pack_s_tiled_button_sprite_tiles_where_buttons_are_drawn() {
+        use horizon_assets::resource_source::Resource;
+        let mut atlas = atlas();
+        let sprite = "gui/sprites/widget/button";
+        atlas.sprites.insert(
+            sprite.to_owned(),
+            Rect {
+                u0: 0.5,
+                v0: 0.5,
+                u1: 0.75,
+                v1: 0.75,
+                w: 200,
+                h: 20,
+            },
+        );
+        let source = ResourceSource::indexed(std::collections::BTreeMap::from([(
+            "assets/minecraft/textures/gui/sprites/widget/button.png.mcmeta".to_owned(),
+            Resource::bytes(br#"{"gui":{"scaling":{"type":"tile","width":16,"height":16}}}"#.to_vec()),
+        )]));
+        let q = with_metadata(read_metadata(&source), || {
+            let mut batch = HudBatch::scratch([640, 480]);
+            nine_slice(&mut batch, &atlas, sprite, 10.0, 30.0, 200.0, 20.0, u32::MAX);
+            quads(&batch)
+        });
+        assert_eq!(q.len(), 13 * 2);
+        assert_quad(q[0], ([10.0, 30.0, 26.0, 46.0], [0.5, 0.5, 0.75, 0.75]));
+        assert_quad(q[12], ([202.0, 30.0, 210.0, 46.0], [0.5, 0.5, 0.625, 0.75]));
+        assert_quad(q[25], ([202.0, 46.0, 210.0, 50.0], [0.5, 0.5, 0.625, 0.5625]));
+        // `with_metadata` is over: the widget's default nine slice again, one quad at its size.
+        let mut batch = HudBatch::scratch([640, 480]);
+        nine_slice(&mut batch, &atlas, sprite, 10.0, 30.0, 200.0, 20.0, u32::MAX);
+        assert_eq!(quads(&batch).len(), 1);
     }
     #[test]
     fn borders_shrink_to_half_the_drawn_size() {

@@ -637,7 +637,15 @@ pub(super) fn load_resources(
                     )
                 })
             });
-            let ui = load_ui(resolved.source()).map(|ui| offer(ui, &root));
+            let ui = load_ui(resolved.source()).map(|ui| {
+                // On the menu path the `!menu` load below doesn't run and `set_root` gets the
+                // prepared root alone: read the sprites' `gui.scaling` from the packs' view
+                // here, before the menu bundle is published.
+                if menu {
+                    horizon_client::ui::load_metadata(resolved.source());
+                }
+                offer(ui, &root)
+            });
             (ui, core.join())
         });
         let failure = match (ui, core) {

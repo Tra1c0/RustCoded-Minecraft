@@ -1041,7 +1041,9 @@ impl Game<'_> {
         // AbstractButton.renderDefaultSprite: the highlighted sprite while hovered.
         let (mx, my) = self.cursor;
         let hovered = mx >= bx && mx < bx + 200.0 && my >= by && my < by + 20.0;
-        batch.sprite_scaled(
+        // blitSprite, as the sprite's `gui.scaling` says.
+        horizon_client::ui::nine_slice(
+            batch,
             atlas,
             if hovered {
                 "gui/sprites/widget/button_highlighted"

@@ -908,7 +908,17 @@ impl Game<'_> {
             } else {
                 "gui/sprites/widget/button"
             };
-            batch.sprite_scaled(&self.gui.atlas, sprite, bx, by, 88.0, 20.0, u32::MAX);
+            // TradeOfferButton is a Button: its sprite nine-sliced to 88 wide (blitSprite).
+            horizon_client::ui::nine_slice(
+                batch,
+                &self.gui.atlas,
+                sprite,
+                bx,
+                by,
+                88.0,
+                20.0,
+                u32::MAX,
+            );
             let y = oy + 16.0 + 1.0 + 20.0 * row as f32 + 2.0;
             let base = offer.base_cost_a.stack.clone();
             let cost_a = costs[index].clone();

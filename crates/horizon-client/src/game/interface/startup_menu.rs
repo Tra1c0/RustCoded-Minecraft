@@ -110,9 +110,9 @@ impl StartupMenu {
         additional_data: Arc<[Arc<horizon_client::datapack::DataPack>]>,
         splashes: &str,
     ) {
-        horizon_client::ui::load_metadata(
-            &horizon_assets::resource_source::ResourceSource::directory(root.to_path_buf()),
-        );
+        // The GUI sprites' `gui.scaling` is not read here: `root` is the prepared root alone,
+        // without the player's packs. `load_resources` reads it from the packs' view before it
+        // publishes the menu bundle.
         horizon_client::lang::set(horizon_client::lang::Language::load(
             &[&horizon_assets::resource_source::ResourceSource::directory(
                 root.clone(),
