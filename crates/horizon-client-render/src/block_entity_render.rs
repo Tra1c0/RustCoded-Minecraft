@@ -1118,6 +1118,23 @@ impl BlockEntityShapes {
         }
     }
 }
+/// Whether the chest block `block` draws the packs' model `chest` (`chest`, `double_chest_left`
+/// or `double_chest_right`, the one its half falls back to) from `pack`, else vanilla's.
+/// Chests, trapped and ender chests do. Copper chests, every weathering and waxed one, have no
+/// CEM name: with [`crate::block_entity_cem::COPPER_CHESTS_TAKE_CHEST_MODELS`] they take the
+/// plain chest's reshaped model while it keeps vanilla's texture layout (its `.jem` names no
+/// texture the model draws with), painted with their own copper texture; a model with a texture
+/// of its own is drawn for that texture alone, so they keep vanilla's.
+fn chest_takes_pack_model(block: &str, chest: &str, pack: &BlockEntityShapes) -> bool {
+    match block {
+        "chest" | "trapped_chest" | "ender_chest" => true,
+        _ if block.ends_with("copper_chest") => {
+            crate::block_entity_cem::COPPER_CHESTS_TAKE_CHEST_MODELS
+                && !pack.textures.contains_key(chest)
+        }
+        _ => false,
+    }
+}
 /// A chest model with its lid closed, for each dimension lighting and horizontal facing, its UVs
 /// over the whole texture.
 fn closed_chest(model: &ModelPart) -> [[Vec<Vertex>; 4]; 2] {
@@ -2858,14 +2875,6 @@ impl BlockEntityRenderer {
                 } else {
                     *texture
                 };
-                // Trapped and ender chests have models of their own when a `.jem` reshapes
-                // them; copper chests have no CEM name and draw vanilla's chest.
-                let shapes: &BlockEntityShapes =
-                    if matches!(block.as_str(), "chest" | "trapped_chest" | "ender_chest") {
-                        &shapes
-                    } else {
-                        &self.vanilla
-                    };
                 let (own, chest) = match (block.as_str(), part) {
                     ("trapped_chest", ChestPart::Single) => ("trapped_chest", "chest"),
                     ("trapped_chest", ChestPart::Left) => {
@@ -2878,6 +2887,13 @@ impl BlockEntityRenderer {
                     (_, ChestPart::Single) => ("chest", "chest"),
                     (_, ChestPart::Left) => ("double_chest_left", "double_chest_left"),
                     (_, ChestPart::Right) => ("double_chest_right", "double_chest_right"),
+                };
+                // Trapped and ender chests have models of their own when a `.jem` reshapes
+                // them; copper chests have no CEM name (see `chest_takes_pack_model`).
+                let shapes: &BlockEntityShapes = if chest_takes_pack_model(block, chest, &shapes) {
+                    &shapes
+                } else {
+                    &self.vanilla
                 };
                 let key = if shapes.models.contains_key(own) {
                     own
@@ -4896,9 +4912,10 @@ mod tests {
             out.iter().map(|v| (v.pos, v.uv)).collect::<Vec<_>>()
         };
         // The chest's three faces become the bottom's, the lock's and the custom lid's six, in
-        // the `.jem`'s texture. Ender and copper chests have no file of their own: vanilla's
-        // three faces in their own textures. (Trapped chests: `block_entity_cem`'s tests; their
-        // texture turns festive in late December.)
+        // the `.jem`'s texture. Ender chests have no file of their own, and copper chests don't
+        // take a chest model that paints a texture of its own: vanilla's three faces in their own
+        // textures. (Trapped chests: `block_entity_cem`'s tests; their texture turns festive in
+        // late December.)
         for (block, texture, u0, faces) in [
             ("chest", "entity/chest/normal", 0.4, 8),
             ("ender_chest", "entity/chest/ender", 0.2, 3),
@@ -4931,6 +4948,168 @@ mod tests {
         assert_eq!(
             shapes.texture("chest", "entity/chest/normal", &HashMap::new()),
             "entity/chest/normal"
+        );
+    }
+
+    #[test]
+    fn copper_chests_take_the_chest_jem_that_keeps_vanilla_s_texture_layout() {
+        use crate::block_entity_cem::{
+            COPPER_CHESTS_TAKE_CHEST_MODELS,
+            tests::{BOX, chest, pack},
+        };
+        let vanilla = Arc::new(BlockEntityShapes::new(
+            HashMap::from([
+                ("chest", chest()),
+                ("double_chest_left", chest()),
+                ("double_chest_right", chest()),
+            ]),
+            HashMap::new(),
+        ));
+        let renderer = BlockEntityRenderer {
+            shapes: RwLock::new(vanilla.clone()),
+            vanilla,
+            kinds: Vec::new(),
+            pot_patterns: HashMap::new(),
+            visibility: None,
+            sign_texts: Mutex::default(),
+            static_geometry: Mutex::default(),
+            sign_cache_enabled: AtomicBool::new(false),
+        };
+        // `chest.jem` reshapes the lid over vanilla's texture layout; `chest_left.jem` brings a
+        // texture of its own; the right half has no file.
+        let root = pack(
+            "render-copper",
+            &[
+                (
+                    "optifine/cem/chest.jem",
+                    format!(r#"{{"models": [{{"part": "lid", {BOX}}}]}}"#),
+                ),
+                (
+                    "optifine/cem/chest_left.jem",
+                    format!(
+                        r#"{{"texture": "textures/entity/chest/fancy_left.png",
+                            "models": [{{"part": "lid", {BOX}}}]}}"#
+                    ),
+                ),
+            ],
+        );
+        renderer.set_shapes(renderer.shapes_for(
+            &horizon_assets::resource_source::ResourceSource::directory(root.to_path_buf()),
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let rect = |u0: f32| Rect {
+            u0,
+            v0: 0.0,
+            u1: u0 + 0.2,
+            v1: 0.2,
+            w: 16,
+            h: 16,
+        };
+        let sprites: HashMap<String, Rect> = [
+            ("entity/chest/copper_right", rect(0.0)),
+            ("entity/chest/fancy_left", rect(0.2)),
+            ("entity/chest/copper_oxidized", rect(0.4)),
+            ("entity/chest/copper_left", rect(0.6)),
+        ]
+        .map(|(name, r)| (name.to_owned(), r))
+        .into();
+        let world = World::new(BlockStateId(0), 1);
+        let scene = Scene {
+            camera: DVec3::ZERO,
+            spyglass_outline: false,
+            orientation: Quat::IDENTITY,
+            anim: &|_| BlockAnim::default(),
+            texts: None,
+            partial: 0.0,
+            game_time: 0,
+            max_y: 320,
+            world: &world,
+            sprites: &sprites,
+            emissive: &Default::default(),
+            translucent_sprites: &HashSet::new(),
+            atlas_revision: 1,
+            nether: false,
+            lid: &|_| 0.0,
+            sign: &|_| None,
+            banner: &|_| Vec::new(),
+            skull: &|_| None,
+            glyph: &|_| Glyph::default(),
+            glyphs: 0,
+            font: None,
+            dynamic_visible: None,
+        };
+        // A closed chest of `block` (no neighbour), its faces and whether every UV is in the
+        // sprite starting at `u0`.
+        let draw = |block: &str, texture: &'static str, part: ChestPart, u0: f32| {
+            let kind = Kind::Chest {
+                block: block.into(),
+                texture,
+                part,
+                y_rot: 0.0,
+                double_with: None,
+            };
+            let mut out = Vec::new();
+            renderer.render_one(
+                &scene,
+                [0; 3],
+                &kind,
+                Mat4::IDENTITY,
+                0xF0,
+                diffuse_lights(false),
+                false,
+                true,
+                &mut out,
+            );
+            let painted = out.iter().all(|v| (u0..=u0 + 0.2).contains(&v.uv[0]));
+            (out.len() / 4, painted)
+        };
+        // The single chest's model (bottom, lock and the custom lid's six faces), in each
+        // copper chest's own texture, whatever its weathering or wax; vanilla's three faces with
+        // the choice turned off.
+        let faces = if COPPER_CHESTS_TAKE_CHEST_MODELS { 8 } else { 3 };
+        for block in [
+            "copper_chest",
+            "exposed_copper_chest",
+            "weathered_copper_chest",
+            "oxidized_copper_chest",
+            "waxed_copper_chest",
+            "waxed_oxidized_copper_chest",
+        ] {
+            assert_eq!(
+                draw(block, "entity/chest/copper_oxidized", ChestPart::Single, 0.4),
+                (faces, true),
+                "{block}"
+            );
+        }
+        // The left half's model brings its own texture: the copper chest keeps vanilla's three
+        // faces in its texture, while the plain chest's left half takes the model.
+        assert_eq!(
+            draw(
+                "copper_chest",
+                "entity/chest/copper_left",
+                ChestPart::Left,
+                0.6
+            ),
+            (3, true)
+        );
+        assert_eq!(
+            draw(
+                "chest",
+                "entity/chest/normal_left",
+                ChestPart::Left,
+                0.2
+            ),
+            (8, true)
+        );
+        // No file for the right half: vanilla's model for both.
+        assert_eq!(
+            draw(
+                "copper_chest",
+                "entity/chest/copper_right",
+                ChestPart::Right,
+                0.0
+            ),
+            (3, true)
         );
     }
 }

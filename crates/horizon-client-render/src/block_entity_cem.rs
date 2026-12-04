@@ -7,7 +7,8 @@
 //! atlas has it.
 //!
 //! An entry's part is OptiFine's name for it, else the vanilla part's own name. Trapped and
-//! ender chests take only their own file, and copper chests (no CEM name) keep vanilla's chest.
+//! ender chests take only their own file. Copper chests have no CEM name: they take the plain
+//! chest's files ([`COPPER_CHESTS_TAKE_CHEST_MODELS`]).
 //! Lectern and enchanting-table books take theirs, else `book`. Signs, hanging signs and beds are
 //! block models here, so their files are not read; copper golem statues have no CEM name.
 
@@ -18,6 +19,18 @@ use horizon_optifine::cem::{
     model::{Bone, EntityModel},
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Whether copper chests (all four weathering stages, waxed or not, single and double) take the
+/// plain chest's custom models: `chest.jem` for a single one, `chest_left.jem` and
+/// `chest_right.jem` for the halves of a double one. The CEM model names this module follows
+/// have none for copper chests; vanilla draws them with the chest's own model and only another
+/// texture, so a pack that reshapes its chests most likely means them too. This is Horizon's
+/// choice, not documented OptiFine behaviour: `false` keeps vanilla's model for them, as before.
+/// Only a model that keeps vanilla's texture layout is taken (its `.jem` paints no texture of its
+/// own), and it is painted with the copper chest's own texture; a model drawn for a texture of its
+/// own would map the copper texture wrongly, so copper chests keep vanilla's then
+/// (`block_entity_render`'s `chest_takes_pack_model`).
+pub(crate) const COPPER_CHESTS_TAKE_CHEST_MODELS: bool = true;
 
 /// One model the renderer draws, the CEM names that reshape it, best first, and OptiFine's
 /// names for its vanilla parts.
