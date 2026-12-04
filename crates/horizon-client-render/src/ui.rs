@@ -1,5 +1,6 @@
-//! Shared GUI widgets drawn as HUD quads: nine-slice sprites (gui.scaling
-//! metadata), buttons, sliders, tiled menu backgrounds, separators and the
+//! Shared GUI widgets drawn as HUD quads: sprites scaled as their gui.scaling
+//! metadata says (stretched, tiled or nine-sliced), buttons, sliders, tiled
+//! menu backgrounds, separators and the
 //! EditBox text field with vanilla cursor, selection and scrolling.
 pub mod frame_button;
 
@@ -20,8 +21,19 @@ struct NineSlice {
     border: [u32; 4],
     stretch_inner: bool,
 }
-/// Nine-slice scaling from `.png.mcmeta` files.
-static NINE_SLICE: RwLock<Option<HashMap<String, NineSlice>>> = RwLock::new(None);
+/// `GuiSpriteScaling`: how `blitSprite` draws a sprite over an area of another size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scaling {
+    /// `stretch` (also a sprite without `gui.scaling`): the whole sprite over the area.
+    Stretch,
+    /// `tile`: the whole sprite drawn `width` × `height` GUI pixels large, repeated from the
+    /// area's top left, the last row and column cut at its edges.
+    Tile { width: u32, height: u32 },
+    /// `nine_slice`.
+    NineSlice(NineSlice),
+}
+/// The `gui.scaling` of GUI sprites' `.png.mcmeta` files, by sprite.
+static SCALING: RwLock<Option<HashMap<String, Scaling>>> = RwLock::new(None);
 
 /// A `gui.scaling` section of type `nine_slice`.
 fn parse_nine_slice(v: &serde_json::Value) -> Option<NineSlice> {
@@ -51,17 +63,40 @@ fn parse_nine_slice(v: &serde_json::Value) -> Option<NineSlice> {
         stretch_inner: s["stretch_inner"].as_bool().unwrap_or(false),
     })
 }
+/// A `gui.scaling` section of any type; None without one (the sprite stretches), or when it
+/// doesn't read (an unknown type, a `tile` without a positive size, a nine slice
+/// [`parse_nine_slice`] refuses), which vanilla also draws stretched.
+fn parse_scaling(v: &serde_json::Value) -> Option<Scaling> {
+    let s = &v["gui"]["scaling"];
+    match s["type"].as_str()? {
+        "stretch" => Some(Scaling::Stretch),
+        "tile" => {
+            // `Tile`'s width and height are positive ints.
+            let size = |k: &str| {
+                s[k].as_u64()
+                    .filter(|n| (1..=i32::MAX as u64).contains(n))
+                    .map(|n| n as u32)
+            };
+            Some(Scaling::Tile {
+                width: size("width")?,
+                height: size("height")?,
+            })
+        }
+        "nine_slice" => parse_nine_slice(v).map(Scaling::NineSlice),
+        _ => None,
+    }
+}
 /// Read `gui.scaling` metadata for every GUI sprite under `root`.
 pub fn load_metadata(root: &ResourceSource) {
     set_metadata(read_metadata(root));
 }
-/// The GUI sprites' nine-slice metadata of a resource root, read off the
+/// The GUI sprites' `gui.scaling` metadata of a resource root, read off the
 /// render thread by a pack reload ([`read_metadata`]) and put in use with
 /// [`set_metadata`].
-pub struct UiMetadata(HashMap<String, NineSlice>);
+pub struct UiMetadata(HashMap<String, Scaling>);
 /// Puts read metadata in use ([`load_metadata`] in two halves).
 pub fn set_metadata(metadata: UiMetadata) {
-    *NINE_SLICE.write().unwrap_or_else(|e| e.into_inner()) = Some(metadata.0);
+    *SCALING.write().unwrap_or_else(|e| e.into_inner()) = Some(metadata.0);
 }
 /// Reads the metadata [`load_metadata`] puts in use, without putting it in use. Another
 /// namespace's sprites are named with it (`lobby:gui/sprites/...`), as the GUI atlas packs them.
@@ -80,31 +115,31 @@ pub fn read_metadata(root: &ResourceSource) -> UiMetadata {
             let Ok(text) = root.read_to_string(&name) else {
                 continue;
             };
-            let Some(nine_slice) = crate::packs::first_json(text.as_bytes())
+            let Some(scaling) = crate::packs::first_json(text.as_bytes())
                 .ok()
                 .as_ref()
-                .and_then(parse_nine_slice)
+                .and_then(parse_scaling)
             else {
                 continue;
             };
             let key = stripped.strip_prefix(base.as_str()).unwrap_or_default();
-            map.insert(format!("{prefix}{key}"), nine_slice);
+            map.insert(format!("{prefix}{key}"), scaling);
         }
     }
     UiMetadata(map)
 }
-/// The sprite's nine-slice metadata, when its `.png.mcmeta` has any.
-fn nine_slice_metadata(sprite: &str) -> Option<NineSlice> {
-    NINE_SLICE
+/// The sprite's `gui.scaling`, when its `.png.mcmeta` has one.
+fn scaling_metadata(sprite: &str) -> Option<Scaling> {
+    SCALING
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(|m| m.get(sprite).copied())
 }
-/// The sprite's nine-slice metadata; without any (no resources loaded), its
-/// GUI size and the widgets' usual borders.
-fn scaling(sprite: &str, r: &Rect) -> NineSlice {
-    nine_slice_metadata(sprite).unwrap_or(NineSlice {
+/// The sprite's `gui.scaling` for [`nine_slice`]; without any (no resources
+/// loaded), nine-sliced at its GUI size with the widgets' usual borders.
+fn scaling(sprite: &str, r: &Rect) -> Scaling {
+    scaling_metadata(sprite).unwrap_or(Scaling::NineSlice(NineSlice {
         width: r.w,
         height: r.h,
         border: match sprite {
@@ -125,7 +160,7 @@ fn scaling(sprite: &str, r: &Rect) -> NineSlice {
             _ => [1; 4],
         },
         stretch_inner: false,
-    })
+    }))
 }
 /// The region `[x, y, w, h]` of a sprite `size` GUI pixels large, in its
 /// own units (`TextureAtlasSprite.getU(x / width)`).
@@ -140,30 +175,64 @@ fn sub(r: Rect, size: [f32; 2], [x, y, w, h]: [f32; 4]) -> Rect {
         h: h as u32,
     }
 }
+/// The most quads one tiled area of a sprite's `gui.scaling` (a `tile` sprite,
+/// a nine slice's edge or centre) draws: a pack's 1-pixel tile over a whole
+/// screen would otherwise be hundreds of thousands of quads. Vanilla's sprites
+/// stay far below it (a few hundred at most, the 2-pixel slices of the bundle's
+/// progress bar and the locator bar).
+const MAX_TILE_QUADS: f32 = 4096.0;
 /// `blitTiledSprite`: `src` (a region of a sprite `size` large, in its
 /// units) repeated over `dst` from its top left, the last row and column cut.
-fn tile(batch: &mut HudBatch, r: Rect, size: [f32; 2], src: [f32; 4], dst: [f32; 4], color: u32) {
+/// When that takes more than `max_quads` quads, each repeat is drawn a whole
+/// number of times larger, the least that keeps it to `max_quads`: the same
+/// pattern, coarser, still starting at the top left.
+fn tile(
+    batch: &mut HudBatch,
+    r: Rect,
+    size: [f32; 2],
+    src: [f32; 4],
+    dst: [f32; 4],
+    color: u32,
+    max_quads: f32,
+) {
     let [sx, sy, sw, sh] = src;
     let [dx, dy, dw, dh] = dst;
     if sw <= 0.0 || sh <= 0.0 || dw <= 0.0 || dh <= 0.0 {
         return;
     }
+    let quads = |k: f32| (dw / (sw * k)).ceil() * (dh / (sh * k)).ceil();
+    let mut k = 1.0f32;
+    if quads(k) > max_quads {
+        k = (quads(k) / max_quads).sqrt().floor().max(1.0);
+        while quads(k) > max_quads {
+            k += 1.0;
+        }
+    }
+    let (tw, th) = (sw * k, sh * k);
     let mut y = 0.0;
     while y < dh {
-        let h = sh.min(dh - y);
+        let h = th.min(dh - y);
         let mut x = 0.0;
         while x < dw {
-            let w = sw.min(dw - x);
-            batch.rect_uv(dx + x, dy + y, w, h, sub(r, size, [sx, sy, w, h]), color);
-            x += sw;
+            let w = tw.min(dw - x);
+            batch.rect_uv(
+                dx + x,
+                dy + y,
+                w,
+                h,
+                sub(r, size, [sx, sy, w / k, h / k]),
+                color,
+            );
+            x += tw;
         }
-        y += sh;
+        y += th;
     }
 }
 /// `GuiGraphicsExtractor.blitNineSlicedSprite`: the corners at their size,
 /// the edges and centre tiled (or stretched with `stretch_inner`), all in
 /// the sprite's `gui.scaling` units, so a high-resolution pack's sprite draws
-/// as the default one does.
+/// as the default one does. A sprite whose `gui.scaling` says `tile` or
+/// `stretch` draws as that says, as `blitSprite` would.
 pub fn nine_slice(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -178,16 +247,16 @@ pub fn nine_slice(
         match crate::hud::sprite_modifiers::draws(atlas, sprite, *r, [x, y, w, h], color) {
             Some(draws) => {
                 for d in draws {
-                    draw_nine_slice(batch, d.rect, scaling(&d.key, &d.rect), d.at, d.color);
+                    draw_scaled(batch, d.rect, scaling(&d.key, &d.rect), d.at, d.color);
                 }
             }
-            None => draw_nine_slice(batch, *r, scaling(sprite, r), [x, y, w, h], color),
+            None => draw_scaled(batch, *r, scaling(sprite, r), [x, y, w, h], color),
         }
     }
 }
 /// `GuiGraphicsExtractor.blitSprite`: a sprite over `w` × `h` as its
-/// `gui.scaling` says, nine-sliced, or stretched when it has no metadata.
-/// (`tile`, which no vanilla sprite uses, isn't read yet: it stretches.)
+/// `gui.scaling` says, stretched, tiled or nine-sliced, and stretched when it
+/// has no metadata.
 pub fn blit_sprite(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -202,10 +271,10 @@ pub fn blit_sprite(
         match crate::hud::sprite_modifiers::draws(atlas, sprite, *r, [x, y, w, h], color) {
             Some(draws) => {
                 for d in draws {
-                    draw_sprite(batch, d.rect, nine_slice_metadata(&d.key), d.at, d.color);
+                    draw_sprite(batch, d.rect, scaling_metadata(&d.key), d.at, d.color);
                 }
             }
-            None => draw_sprite(batch, *r, nine_slice_metadata(sprite), [x, y, w, h], color),
+            None => draw_sprite(batch, *r, scaling_metadata(sprite), [x, y, w, h], color),
         }
     }
 }
@@ -231,13 +300,37 @@ pub fn blit_sprite_region(
 fn draw_sprite(
     batch: &mut HudBatch,
     r: Rect,
-    nine_slice: Option<NineSlice>,
+    scaling: Option<Scaling>,
+    at: [f32; 4],
+    color: u32,
+) {
+    draw_scaled(batch, r, scaling.unwrap_or(Scaling::Stretch), at, color);
+}
+/// The sprite `r` over `[x, y, w, h]` as `scaling` says (`blitSprite`'s switch
+/// on the sprite's `GuiSpriteScaling`).
+fn draw_scaled(
+    batch: &mut HudBatch,
+    r: Rect,
+    scaling: Scaling,
     [x, y, w, h]: [f32; 4],
     color: u32,
 ) {
-    match nine_slice {
-        Some(n) => draw_nine_slice(batch, r, n, [x, y, w, h], color),
-        None => batch.rect_uv(x, y, w, h, r, color),
+    match scaling {
+        Scaling::Stretch => batch.rect_uv(x, y, w, h, r, color),
+        // blitTiledSprite(sprite, x, y, w, h, 0, 0, width, height, width, height).
+        Scaling::Tile { width, height } => {
+            let size = [width as f32, height as f32];
+            tile(
+                batch,
+                r,
+                size,
+                [0.0, 0.0, size[0], size[1]],
+                [x, y, w, h],
+                color,
+                MAX_TILE_QUADS,
+            );
+        }
+        Scaling::NineSlice(n) => draw_nine_slice(batch, r, n, [x, y, w, h], color),
     }
 }
 fn draw_nine_slice(
@@ -273,7 +366,7 @@ fn draw_nine_slice(
         if n.stretch_inner {
             batch.rect_uv(dst[0], dst[1], dst[2], dst[3], sub(r, size, src), color);
         } else {
-            tile(batch, r, size, src, dst, color);
+            tile(batch, r, size, src, dst, color, MAX_TILE_QUADS);
         }
     };
     if w == sw && h == sh {
@@ -334,6 +427,8 @@ pub fn tiled_sized(
     let Some(r) = atlas.sprites.get(sprite).copied() else {
         return;
     };
+    // Horizon's own fixed sizes (menu backgrounds, separators): never capped,
+    // so a large window at GUI scale 1 keeps every repeat at its size.
     tile(
         batch,
         r,
@@ -341,6 +436,7 @@ pub fn tiled_sized(
         [0.0, 0.0, size[0], size[1]],
         [x, y, w, h],
         color,
+        f32::INFINITY,
     );
 }
 /// Text drawn at `scale` times its size (a scaled pose).
@@ -1947,7 +2043,7 @@ mod tests {
         .unwrap();
         let metadata = read_metadata(&ResourceSource::directory(root.clone()));
         std::fs::remove_dir_all(&root).unwrap();
-        let slice = metadata.0["gui/sprites/widget/button_highlighted"];
+        let slice = nine(metadata.0["gui/sprites/widget/button_highlighted"]);
         assert_eq!(
             (slice.width, slice.height, slice.border),
             (80, 20, [34, 8, 34, 8])
@@ -1989,6 +2085,13 @@ mod tests {
     }
     fn faithful(json: &str) -> NineSlice {
         parse_nine_slice(&serde_json::from_str(json).unwrap()).unwrap()
+    }
+    /// The nine slice a sprite's metadata holds.
+    fn nine(scaling: Scaling) -> NineSlice {
+        match scaling {
+            Scaling::NineSlice(n) => n,
+            other => panic!("not a nine slice: {other:?}"),
+        }
     }
     #[test]
     fn centered_label_matches_vanilla_integer_center() {
@@ -2251,6 +2354,7 @@ mod tests {
             [0.0, 0.0, 32.0, 2.0],
             [0.0, 5.0, 40.0, 2.0],
             u32::MAX,
+            f32::INFINITY,
         );
         let q = quads(&batch);
         assert_eq!(q.len(), 2);
@@ -2367,6 +2471,144 @@ mod tests {
         let q = quads(&batch);
         assert_eq!(q.len(), 1);
         assert_quad(q[0], ([0.0, 0.0, 27.0, 18.0], [0.0, 0.0, 1.0, 1.0]));
+    }
+    #[test]
+    fn gui_scaling_reads_tile_and_stretch() {
+        let read = |json: serde_json::Value| parse_scaling(&json);
+        assert_eq!(
+            read(serde_json::json!({"gui": {"scaling": {"type": "stretch"}}})),
+            Some(Scaling::Stretch)
+        );
+        assert_eq!(
+            read(serde_json::json!({"gui": {"scaling": {"type": "tile", "width": 16, "height": 8}}})),
+            Some(Scaling::Tile {
+                width: 16,
+                height: 8
+            })
+        );
+        // `Tile` needs both sizes, positive; an unknown type or no `gui.scaling` is no metadata,
+        // and the sprite stretches.
+        for json in [
+            serde_json::json!({"gui": {"scaling": {"type": "tile", "width": 16}}}),
+            serde_json::json!({"gui": {"scaling": {"type": "tile", "width": 0, "height": 8}}}),
+            serde_json::json!({"gui": {"scaling": {"type": "tile", "width": -4, "height": 8}}}),
+            serde_json::json!({"gui": {"scaling": {"type": "spiral"}}}),
+            serde_json::json!({"gui": {}}),
+            serde_json::json!({"animation": {}}),
+        ] {
+            assert_eq!(read(json.clone()), None, "{json}");
+        }
+        // A nine slice reads as before.
+        assert_eq!(
+            read(serde_json::json!({"gui": {"scaling": {
+                "type": "nine_slice", "width": 20, "height": 20, "border": 4}}})),
+            Some(Scaling::NineSlice(NineSlice {
+                width: 20,
+                height: 20,
+                border: [4; 4],
+                stretch_inner: false,
+            }))
+        );
+    }
+    #[test]
+    fn read_metadata_keeps_every_scaling_type() {
+        use horizon_assets::resource_source::Resource;
+        let file = |path: &str, json: &str| {
+            (
+                format!("assets/minecraft/textures/gui/sprites/{path}.png.mcmeta"),
+                Resource::bytes(json.as_bytes().to_vec()),
+            )
+        };
+        let source = ResourceSource::indexed(std::collections::BTreeMap::from([
+            file("hud/tiled", r#"{"gui":{"scaling":{"type":"tile","width":8,"height":4}}}"#),
+            // An explicit stretch is kept: `nine_slice` then stretches the sprite instead of
+            // slicing it with the widgets' usual borders.
+            file("widget/button", r#"{"gui":{"scaling":{"type":"stretch"}}}"#),
+        ]));
+        let metadata = read_metadata(&source);
+        assert_eq!(
+            metadata.0["gui/sprites/hud/tiled"],
+            Scaling::Tile {
+                width: 8,
+                height: 4
+            }
+        );
+        assert_eq!(metadata.0["gui/sprites/widget/button"], Scaling::Stretch);
+    }
+    #[test]
+    fn a_tile_sprite_repeats_at_its_gui_size_and_cuts_the_last_row_and_column() {
+        // A 32x pack's 32 × 16 texels, `tile` 16 × 8 GUI pixels, over 40 × 12 from (5, 7):
+        // three columns (16, 16, 8) and two rows (8, 4), all from the sprite's top left.
+        let mut batch = HudBatch::scratch([640, 480]);
+        draw_sprite(
+            &mut batch,
+            sprite(32, 16),
+            Some(Scaling::Tile {
+                width: 16,
+                height: 8,
+            }),
+            [5.0, 7.0, 40.0, 12.0],
+            u32::MAX,
+        );
+        let q = quads(&batch);
+        assert_eq!(q.len(), 6);
+        assert_quad(q[0], ([5.0, 7.0, 21.0, 15.0], [0.0, 0.0, 1.0, 1.0]));
+        assert_quad(q[1], ([21.0, 7.0, 37.0, 15.0], [0.0, 0.0, 1.0, 1.0]));
+        assert_quad(q[2], ([37.0, 7.0, 45.0, 15.0], [0.0, 0.0, 0.5, 1.0]));
+        assert_quad(q[3], ([5.0, 15.0, 21.0, 19.0], [0.0, 0.0, 1.0, 0.5]));
+        assert_quad(q[5], ([37.0, 15.0, 45.0, 19.0], [0.0, 0.0, 0.5, 0.5]));
+        // An explicit `stretch` is one quad over the whole area.
+        let mut batch = HudBatch::scratch([640, 480]);
+        draw_sprite(
+            &mut batch,
+            sprite(32, 16),
+            Some(Scaling::Stretch),
+            [5.0, 7.0, 40.0, 12.0],
+            u32::MAX,
+        );
+        let q = quads(&batch);
+        assert_eq!(q.len(), 1);
+        assert_quad(q[0], ([5.0, 7.0, 45.0, 19.0], [0.0, 0.0, 1.0, 1.0]));
+    }
+    #[test]
+    fn a_tiny_tile_over_a_large_area_draws_a_bounded_number_of_quads() {
+        // A 1 × 1 tile over 1000 × 600 would be 600 000 quads: each repeat grows to 13 × 13
+        // (the least whole factor under MAX_TILE_QUADS), still covering the area exactly.
+        let mut batch = HudBatch::scratch([1000, 600]);
+        draw_sprite(
+            &mut batch,
+            sprite(1, 1),
+            Some(Scaling::Tile {
+                width: 1,
+                height: 1,
+            }),
+            [0.0, 0.0, 1000.0, 600.0],
+            u32::MAX,
+        );
+        let q = quads(&batch);
+        assert!(q.len() as f32 <= MAX_TILE_QUADS, "{}", q.len());
+        assert_eq!(q.len(), 77 * 47);
+        assert_quad(q[0], ([0.0, 0.0, 13.0, 13.0], [0.0, 0.0, 1.0, 1.0]));
+        // The last column is cut at x = 1000 (988 + 12), its UVs to 12/13 of the sprite.
+        assert_quad(q[76], ([988.0, 0.0, 1000.0, 13.0], [0.0, 0.0, 12.0 / 13.0, 1.0]));
+        let area: f32 = q
+            .iter()
+            .map(|(d, _)| (d[2] - d[0]) * (d[3] - d[1]))
+            .sum();
+        assert!((area - 600_000.0).abs() < 1.0, "{area}");
+        // The same 1 × 1 tile over a small area keeps its size: one quad per pixel.
+        let mut batch = HudBatch::scratch([64, 64]);
+        draw_sprite(
+            &mut batch,
+            sprite(1, 1),
+            Some(Scaling::Tile {
+                width: 1,
+                height: 1,
+            }),
+            [0.0, 0.0, 20.0, 10.0],
+            u32::MAX,
+        );
+        assert_eq!(quads(&batch).len(), 200);
     }
     #[test]
     fn borders_shrink_to_half_the_drawn_size() {
@@ -2700,16 +2942,13 @@ mod tests {
         ]));
         let metadata = read_metadata(&source);
         assert_eq!(metadata.0.len(), 2);
-        let button = metadata.0.get("gui/sprites/widget/button").unwrap();
+        let button = nine(metadata.0["gui/sprites/widget/button"]);
         assert_eq!(
             (button.width, button.height, button.border),
             (20, 12, [3; 4])
         );
         // Another namespace's sprite is named with it, as the GUI atlas packs it.
-        let frame = metadata
-            .0
-            .get("lobby:gui/sprites/tooltip/gold_frame")
-            .unwrap();
+        let frame = nine(metadata.0["lobby:gui/sprites/tooltip/gold_frame"]);
         assert_eq!((frame.width, frame.border), (40, [6; 4]));
     }
     /// A tooltip style names its sprites as `TooltipRenderUtil` does, in the GUI atlas's names;
