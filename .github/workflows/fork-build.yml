@@ -1,0 +1,114 @@
+name: fork build
+# This fork's only workflow: the Windows x64 game programs and the prebuilt SDK of this commit, for a local
+# unsigned developer install (docs/modding/src/how-to/native-mods/07-local-developer-builds.md). No secrets.
+on:
+  push:
+    branches: [build]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fork-build
+  cancel-in-progress: true
+env:
+  TARGET: x86_64-pc-windows-gnu
+  CARGO_INCREMENTAL: '0'
+defaults:
+  run:
+    shell: bash
+jobs:
+  game:
+    name: game programs
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}-${{ env.TARGET }}
+      - name: Exact compiler host
+        run: |
+          rustc -vV
+          rustc -vV | grep -Fx "host: $TARGET"
+          echo "cores=$NUMBER_OF_PROCESSORS"; df -h . | tail -1
+      - name: The game
+        run: cargo build --locked --profile fast -p horizon-game
+      - name: horizon-ctl
+        run: cargo build --locked --profile fast -p horizon-client-lib --bin horizon-ctl
+      - name: horizon-prepare and horizon-server
+        run: cargo build --locked --profile fast -p horizon-prepare -p horizon-server
+      - name: Every program was built
+        run: |
+          mkdir -p dist
+          for program in horizon-client horizon-ctl horizon-prepare horizon-server; do
+            cp "target/fast/$program.exe" dist/
+          done
+          git rev-parse HEAD > dist/COMMIT.txt
+          ls -l dist; df -h . | tail -1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-windows-x64
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 9
+  sdk:
+    name: prebuilt SDK
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}-${{ env.TARGET }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Exact compiler host
+        run: |
+          rustc -vV | grep -Fx "host: $TARGET"
+          echo "cores=$NUMBER_OF_PROCESSORS"; df -h . | tail -1
+      - name: Build and collect
+        run: python tools/prebuilt_game.py build prebuilt
+      - name: One archive of the folder
+        run: |
+          head -c 600 prebuilt/horizon-prebuilt.json; echo
+          du -sh prebuilt; df -h . | tail -1
+          tar -cf - prebuilt | xz -T0 -3 > prebuilt-sdk.tar.xz
+          ls -l prebuilt-sdk.tar.xz; sha256sum prebuilt-sdk.tar.xz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-windows-x64
+          path: prebuilt-sdk.tar.xz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Two native starter mods link against the SDK alone
+        continue-on-error: true
+        run: python tools/prebuilt_game.py smoke prebuilt
+  tests:
+    name: tests of the change
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}-${{ env.TARGET }}
+      - name: The mod vocabulary (HiddenParts, its wire form)
+        run: cargo test --locked --profile fast -p horizon-mod-vocab
+      - name: The squashed pose
+        if: always()
+        run: cargo test --locked --profile fast -p horizon-client --lib -- a_squashed_model
