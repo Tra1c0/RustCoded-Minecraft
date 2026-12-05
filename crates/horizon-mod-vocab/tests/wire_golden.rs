@@ -122,11 +122,12 @@ fn a_mesh_keeps_its_json() {
     );
 }
 
-/// Hidden parts cross as the raw name table, then a humanoid part bit set (`HiddenPartsWire`):
-/// each part keeps its bit, and a name its place in the table.
+/// Hidden parts cross as the raw name table, then a humanoid part bit set, then the model's
+/// scale (`HiddenPartsWire`): each part keeps its bit, a name its place in the table, and the
+/// scale its three axes.
 #[test]
 fn hidden_parts_keep_their_bits_and_names() {
-    let golden = |names: &[&str], typed: u16| {
+    let golden_scaled = |names: &[&str], typed: u16, scale: [f32; 3]| {
         let mut table = [0u8; MAX_PART_NAME * MAX_HIDDEN_PARTS];
         let mut lens = [0u8; MAX_HIDDEN_PARTS];
         for (i, name) in names.iter().enumerate() {
@@ -137,8 +138,12 @@ fn hidden_parts_keep_their_bits_and_names() {
         out.extend(lens);
         out.push(names.len() as u8);
         out.extend(typed.to_le_bytes());
+        for axis in scale {
+            out.extend(axis.to_le_bytes());
+        }
         out
     };
+    let golden = |names: &[&str], typed: u16| golden_scaled(names, typed, [1.0; 3]);
     let parts = [
         HumanoidPart::Head,
         HumanoidPart::Hat,
@@ -165,6 +170,10 @@ fn hidden_parts_keep_their_bits_and_names() {
     hidden.hide_named("wings").unwrap();
     hidden.hide(HumanoidPart::LeftPants);
     let expected = golden(&["tail", "wings"], 1 << 11);
+    assert_eq!(bytes(&hidden), expected);
+    assert_eq!(Reader::decode::<HiddenParts>(&expected).unwrap(), hidden);
+    hidden.set_model_scale([1.5, 0.5, 2.0]);
+    let expected = golden_scaled(&["tail", "wings"], 1 << 11, [1.5, 0.5, 2.0]);
     assert_eq!(bytes(&hidden), expected);
     assert_eq!(Reader::decode::<HiddenParts>(&expected).unwrap(), hidden);
 }

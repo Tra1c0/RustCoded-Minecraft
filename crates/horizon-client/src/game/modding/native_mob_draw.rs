@@ -161,7 +161,8 @@ impl Game<'_> {
     /// turned with the body, whose geometry is kept. None when one canceled: the entity draws
     /// nothing more this frame and its post hooks aren't asked, but for a player whose living pre
     /// alone canceled, whose `render_player_post` is asked here. Else the parts of the vanilla
-    /// model the hooks hid. `listened` is the frame's [`Game::mob_render_listened`].
+    /// model the hooks hid and the scale they gave it (`HiddenParts::model_scale`, drawn with
+    /// `squash_model`). `listened` is the frame's [`Game::mob_render_listened`].
     #[allow(clippy::too_many_arguments)]
     pub(super) fn mod_render_pre(
         &self,

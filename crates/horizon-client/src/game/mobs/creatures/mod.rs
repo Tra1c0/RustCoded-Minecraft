@@ -8014,6 +8014,9 @@ impl Game<'_> {
                 self.lit_posed_entity(entity_start..out.len(), posed_start);
                 continue;
             };
+            // The model's scale `render_living_pre` asked for: its body and vanilla layers below
+            // are drawn squashed about its feet, until the next mob.
+            let _squash = horizon_client::mobs::render::squash_model(mob, hidden.model_scale());
             // A mod's renderer for the type (`register_entity_renderers`) draws in place of its
             // model and vanilla layers; the mods' layers and post hooks still follow.
             let modded = self.mod_living_renderer_geometry(mob, alpha as f32, camera, packed, out);

@@ -1034,6 +1034,41 @@ fn enderman_render_offset(m: &Mob, alpha: f32) -> glam::DVec3 {
     let z = random.next_gaussian() * d;
     glam::DVec3::new(x, 0.0, z)
 }
+thread_local! {
+    /// The mob [`squash_model`] squashes (its address) and its scale, while the guard lives.
+    static SQUASH: std::cell::Cell<Option<(usize, glam::Vec3)>> =
+        const { std::cell::Cell::new(None) };
+}
+/// Draws `m` squashed by `scale` per axis while the guard lives: the scale a mod's
+/// `render_living_pre` gave its model (`HiddenParts::model_scale`). Every pose
+/// [`base_transform`] gives `m` (its body, armour, held items, cape, elytra and the other
+/// vanilla layers posed from it) scales about its feet, along its body: x across it, y up, z
+/// the way it faces. Only the picture: its box and position, the mods' own layers and the
+/// hooks' draws are as before. `[1.0; 3]` changes nothing; other mobs are never squashed.
+pub fn squash_model(m: &Mob, scale: [f32; 3]) -> ModelSquash {
+    let scale = glam::Vec3::from_array(scale);
+    let squash = (scale != glam::Vec3::ONE).then(|| (std::ptr::from_ref(m) as usize, scale));
+    ModelSquash(SQUASH.replace(squash))
+}
+/// Ends [`squash_model`]'s squash when dropped, putting back the one it replaced.
+#[must_use = "the model is squashed only while the guard lives"]
+pub struct ModelSquash(Option<(usize, glam::Vec3)>);
+impl Drop for ModelSquash {
+    fn drop(&mut self) {
+        let _ = SQUASH.try_with(|squash| squash.set(self.0));
+    }
+}
+/// The scale [`squash_model`] gives `m`, turned with its body (`body`, in degrees, as
+/// `setupRotations` turns it) so its axes are the body's; the identity for any other mob.
+fn model_squash(m: &Mob, body: f32) -> glam::Mat4 {
+    match SQUASH.with(|squash| squash.get()) {
+        Some((at, scale)) if at == std::ptr::from_ref(m) as usize => {
+            let turn = glam::Mat4::from_rotation_y((180.0 - body).to_radians());
+            turn * glam::Mat4::from_scale(scale) * turn.transpose()
+        }
+        _ => glam::Mat4::IDENTITY,
+    }
+}
 /// `base_transform` from a pose of the entity's origin (`EntityRenderDispatcher.submit`
 /// under a pose stack, as `SpawnerRenderer` draws the mob inside a spawner).
 pub fn base_transform_at(m: &Mob, alpha: f32, origin: glam::Mat4) -> glam::Mat4 {
@@ -1087,6 +1122,7 @@ pub fn base_transform_at(m: &Mob, alpha: f32, origin: glam::Mat4) -> glam::Mat4 
     let mut base = origin
         * sleep_offset
         * glam::Mat4::from_scale(glam::Vec3::splat(m.model_scale()))
+        * model_squash(m, body)
         * pufferfish_bob(m, alpha)
         * rotation;
     if m.death_time > 0 && !super::creaking::tearing_down(m) {
@@ -4483,6 +4519,31 @@ mod random_texture_tests {
                 want[i]
             );
         }
+    }
+
+    /// A mod's model scale (`render_living_pre`) squashes only its own mob, about the feet, and
+    /// only while the guard lives: with x and z alike it is a scale of the whole pose.
+    #[test]
+    fn a_squashed_model_scales_about_its_feet_while_the_guard_lives() {
+        use horizon_core::geometry::Vec3;
+        let kind = std::sync::Arc::new((*crate::mobs::sensor_scan_tests::kind()).clone());
+        let m = Mob::new(1, kind.clone(), Vec3::ZERO, 0.0);
+        let other = Mob::new(2, kind, Vec3::ZERO, 0.0);
+        let plain = base_transform_at(&m, 0.5, glam::Mat4::IDENTITY);
+        let other_plain = base_transform_at(&other, 0.5, glam::Mat4::IDENTITY);
+        let scale = [1.5, 0.5, 1.5];
+        let squashed = {
+            let _squash = squash_model(&m, scale);
+            let other_now = base_transform_at(&other, 0.5, glam::Mat4::IDENTITY);
+            assert_eq!(other_now, other_plain);
+            base_transform_at(&m, 0.5, glam::Mat4::IDENTITY)
+        };
+        let want = glam::Mat4::from_scale(glam::Vec3::from_array(scale)) * plain;
+        let (got, want) = (squashed.to_cols_array(), want.to_cols_array());
+        for i in 0..16 {
+            assert!((got[i] - want[i]).abs() < 1.0e-4, "element {i}: {got:?} != {want:?}");
+        }
+        assert_eq!(base_transform_at(&m, 0.5, glam::Mat4::IDENTITY), plain);
     }
 
     /// The avatar's 0.9375 `AvatarRenderer.scale` and the entity's own

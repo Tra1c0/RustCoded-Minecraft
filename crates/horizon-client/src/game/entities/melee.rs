@@ -230,6 +230,23 @@ impl Game<'_> {
         if !self.before_block(distance) || !self.held_range_allows(distance) {
             return false;
         }
+        // Native mods, where Player.attack starts, as for a guest (`guest_attack`): the global
+        // `attack_entity`, then the held item's `on_left_click_entity` Part. A canceled blow
+        // does nothing: no damage, no swing of its own, and the charge is kept (false, so
+        // `startAttack` doesn't reset it; it still swings, as a guest's client does).
+        let id = self.mobs[index].id;
+        let kind = self.target_type(crate::game::commands::Target::Mob(id));
+        let p = self.mobs[index].position;
+        let mut canceled = false;
+        let dimension = self.dim.id();
+        self.native_attack_entity(dimension, id as i32, &kind, [p.x, p.y, p.z], &mut canceled);
+        if canceled || self.native_left_click_entity_event(id as i32, &kind) {
+            return false;
+        }
+        // A listener may have changed the level's mobs: the target again, by its id.
+        let Some(index) = self.mobs.iter().position(|m| m.id == id && m.alive()) else {
+            return false;
+        };
         self.attack_mob(index);
         // Minecraft.startAttack swings after the attack.
         self.swing_arm();

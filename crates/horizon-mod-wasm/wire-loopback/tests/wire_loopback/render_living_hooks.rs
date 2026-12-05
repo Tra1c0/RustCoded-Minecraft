@@ -8,6 +8,7 @@ impl RenderLivingHooks {
         assert!(event.hidden.contains_named("nose"));
         event.hidden.hide_named("hat_rim").unwrap();
         event.hidden.hide(mod_api::HumanoidPart::Head);
+        event.hidden.set_model_scale([1.25, 0.5, 1.25]);
         mod_api::Flow::Continue
     }
     pub(super) fn render_living_post(

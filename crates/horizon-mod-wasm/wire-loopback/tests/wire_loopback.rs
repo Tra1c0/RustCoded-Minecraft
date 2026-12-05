@@ -2083,6 +2083,7 @@ fn wire_loopback_render_living_pre_hidden_parts_write_back() {
     assert!(hidden.contains_named("nose"));
     assert!(hidden.contains_named("hat_rim"));
     assert!(hidden.contains(mod_api::HumanoidPart::Head));
+    assert_eq!(hidden.model_scale(), [1.25, 0.5, 1.25]);
     // The player pre hook cancels this window's own player and lets another be drawn.
     let player = mod_api::MobRender {
         kind: "minecraft:player",

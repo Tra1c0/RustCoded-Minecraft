@@ -176,6 +176,56 @@ fn a_part_cancels_the_blow_before_it_lands() {
     });
 }
 
+/// The host's own blow on a mob (`Game::attack`) is asked as a guest's is: a cancel leaves the
+/// mob unhurt, starts no swing and keeps the charge; a Part that lets it through hits as before.
+#[test]
+#[ignore = "daily"]
+fn a_part_cancels_the_hosts_own_blow() {
+    let probe = Probe::default();
+    with_probe(&probe, || {
+        with_game(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            let zombie = game
+                .spawn_mob("minecraft:zombie", [0.5, 64.0, 2.5], true, SpawnSite::Raw)
+                .unwrap();
+            let center = game.mobs.iter().find(|m| m.id == zombie).unwrap().center();
+            let eye = game.eye_position().unwrap();
+            let (dx, dy, dz) = (center[0] - eye[0], center[1] - eye[1], center[2] - eye[2]);
+            game.yaw = (-dx).atan2(dz).to_degrees() as f32;
+            game.pitch = (-dy).atan2((dx * dx + dz * dz).sqrt()).to_degrees() as f32;
+            game.inventory[game.selected] = Some(ItemStack::new("minecraft:iron_sword", 1));
+            game.attack_ticks = 20;
+            let full = health(game, zombie);
+
+            probe.0.lock().unwrap().cancel_attack = true;
+            assert!(!game.attack(), "a canceled blow doesn't reset the charge");
+            assert_eq!(health(game, zombie), full);
+            assert_eq!(game.attack_ticks, 20);
+            assert_eq!(game.swings_started, 0);
+            {
+                let heard = probe.0.lock().unwrap();
+                let asked: Vec<_> = heard
+                    .attacks
+                    .iter()
+                    .map(|(_, entity, kind, item)| (*entity, kind.as_str(), item.as_str()))
+                    .collect();
+                assert_eq!(
+                    asked,
+                    [(zombie as i32, "minecraft:zombie", "minecraft:iron_sword")]
+                );
+                assert!(heard.hits.is_empty(), "heard {:?}", heard.hits);
+            }
+
+            probe.0.lock().unwrap().cancel_attack = false;
+            assert!(game.attack());
+            assert!(health(game, zombie) < full);
+            let heard = probe.0.lock().unwrap();
+            assert_eq!(heard.attacks.len(), 2, "asked once a blow");
+            assert_eq!(heard.hits, [(zombie, "minecraft:zombie".to_owned())]);
+        });
+    });
+}
+
 /// `swing_hand` asks the item in that hand first: a cancel starts no swing, a pass swings as
 /// before, and a hand holding an item without the Part is not asked.
 #[test]

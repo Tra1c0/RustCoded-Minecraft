@@ -824,6 +824,9 @@ impl Game<'_> {
         let Some(hidden) = pre else {
             return;
         };
+        // The model's scale `render_living_pre` asked for: the body and vanilla layers below are
+        // drawn squashed about the feet.
+        let _squash = horizon_client::mobs::render::squash_model(m, hidden.model_scale());
         // The mods' layers' posed parts, kept from the draw below while they want them.
         let (mut parts, layers) = (None, self.mod_layers(m));
         // A spectator still draws its own model in third person: the poses'

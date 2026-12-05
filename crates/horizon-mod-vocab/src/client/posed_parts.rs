@@ -81,7 +81,8 @@ pub const MAX_PART_NAME: usize = 24;
 /// at most [`MAX_PART_NAME`] bytes, nothing allocated. A hidden part takes its children with it
 /// (the hat goes with the head). An unknown name refuses the draw with the mob type and name.
 /// Typed humanoid parts have separate storage and always fit alongside named parts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, horizon_mod_api_macros::Wire)]
+/// `render_living_pre` can also squash the vanilla model per axis ([`HiddenParts::set_model_scale`]).
+#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 #[wire(via = HiddenPartsWire)]
 #[non_exhaustive]
 pub struct HiddenParts {
@@ -89,7 +90,24 @@ pub struct HiddenParts {
     lens: [u8; MAX_HIDDEN_PARTS],
     count: u8,
     typed: u16,
+    model_scale: [f32; 3],
 }
+
+impl Default for HiddenParts {
+    fn default() -> Self {
+        Self {
+            names: [[0; MAX_PART_NAME]; MAX_HIDDEN_PARTS],
+            lens: [0; MAX_HIDDEN_PARTS],
+            count: 0,
+            typed: 0,
+            model_scale: [1.0; 3],
+        }
+    }
+}
+
+// The model scale is always a positive finite number (`set_model_scale` and Wire decoding keep it
+// so), never NaN: equality is total.
+impl Eq for HiddenParts {}
 
 /// Why [`HiddenParts::hide_named`] took no name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
@@ -141,6 +159,22 @@ impl HiddenParts {
         self.count == 0 && self.typed == 0
     }
 
+    /// Draws the vanilla model this frame scaled by `scale` along its body, about its feet, in
+    /// `render_living_pre`: x across it, y up, z the way it faces (the axes of the hook's
+    /// `draw`); `[1.0, 0.5, 1.0]` squashes it to half its height. Its armour, held items and
+    /// other vanilla layers scale with it. Only the picture changes: its box, position and
+    /// what the server knows don't, and the mods' own layers and draws aren't scaled (a layer
+    /// that should match calls `draw.scale(scale)` first). An axis that isn't a positive finite
+    /// number keeps 1.
+    pub fn set_model_scale(&mut self, scale: [f32; 3]) {
+        self.model_scale = scale.map(|s| if s.is_finite() && s > 0.0 { s } else { 1.0 });
+    }
+
+    /// The scale [`HiddenParts::set_model_scale`] gave the model: `[1.0; 3]` unless set.
+    pub fn model_scale(&self) -> [f32; 3] {
+        self.model_scale
+    }
+
     /// The hidden parts' names, in the order they were hidden.
     pub fn names<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
         let (names, lens) = (&self.names, &self.lens);
@@ -164,6 +198,7 @@ struct HiddenPartsWire {
     lens: [u8; MAX_HIDDEN_PARTS],
     count: u8,
     typed: u16,
+    model_scale: [f32; 3],
 }
 impl From<&HiddenParts> for HiddenPartsWire {
     fn from(v: &HiddenParts) -> Self {
@@ -172,6 +207,7 @@ impl From<&HiddenParts> for HiddenPartsWire {
             lens: v.lens,
             count: v.count,
             typed: v.typed,
+            model_scale: v.model_scale,
         }
     }
 }
@@ -189,11 +225,15 @@ impl TryFrom<HiddenPartsWire> for HiddenParts {
             }
             std::str::from_utf8(&v.names[i][..len]).map_err(|_| WireError::Utf8)?;
         }
+        if !v.model_scale.iter().all(|s| s.is_finite() && *s > 0.0) {
+            return Err(WireError::Invalid("HiddenParts model scale"));
+        }
         Ok(Self {
             names: v.names,
             lens: v.lens,
             count: v.count,
             typed: v.typed,
+            model_scale: v.model_scale,
         })
     }
 }
@@ -267,17 +307,38 @@ mod tests {
     #[test]
     fn malformed_hidden_wire_is_refused() {
         use crate::wire::{Reader, Writer};
-        for (count, len, byte) in [(9, 1, b'a'), (1, 25, b'a'), (1, 1, 255), (1, 0, 0)] {
+        for (count, len, byte, scale) in [
+            (9, 1, b'a', 1.0),
+            (1, 25, b'a', 1.0),
+            (1, 1, 255, 1.0),
+            (1, 0, 0, 1.0),
+            (0, 0, 0, 0.0),
+            (0, 0, 0, -1.0),
+            (0, 0, 0, f32::NAN),
+            (0, 0, 0, f32::INFINITY),
+        ] {
             let raw = HiddenPartsWire {
                 names: [[byte; MAX_PART_NAME]; MAX_HIDDEN_PARTS],
                 lens: [len; MAX_HIDDEN_PARTS],
                 count,
                 typed: 0,
+                model_scale: [1.0, scale, 1.0],
             };
             let mut w = Writer::new();
             w.put(&raw);
             assert!(Reader::new(w.bytes()).take::<HiddenParts>().is_err());
         }
+    }
+
+    #[test]
+    fn the_model_scale_starts_at_one_and_keeps_only_positive_finite_axes() {
+        let mut hidden = HiddenParts::default();
+        assert_eq!(hidden.model_scale(), [1.0; 3]);
+        hidden.set_model_scale([1.5, 0.5, 2.0]);
+        assert_eq!(hidden.model_scale(), [1.5, 0.5, 2.0]);
+        assert!(hidden.is_empty(), "a scale hides no part");
+        hidden.set_model_scale([0.0, f32::NAN, -2.0]);
+        assert_eq!(hidden.model_scale(), [1.0; 3]);
     }
 
     #[test]

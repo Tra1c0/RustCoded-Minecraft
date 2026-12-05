@@ -16,8 +16,10 @@ pub trait Hooks {
     /// that name out of the vanilla model this frame (a villager's `nose`), drawn on the CPU or the
     /// GPU: a hidden part takes its children with it and leaves the layers drawn on the model itself
     /// (`getParentModel()`: a villager's type, profession and level, a spider's eyes), while its
-    /// armour, held items and other layers keep every part. An entity is drawn afresh each frame:
-    /// `draw.keep()` does nothing here.
+    /// armour, held items and other layers keep every part. `hidden.set_model_scale(scale)` draws
+    /// the vanilla model and its vanilla layers scaled per axis about its feet (the axes of
+    /// `draw`), the picture only: not its box, nor the mods' own draws and layers. An entity is
+    /// drawn afresh each frame: `draw.keep()` does nothing here.
     #[hook(
         side = "client",
         version = 2,

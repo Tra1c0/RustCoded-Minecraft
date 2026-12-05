@@ -1,0 +1,3 @@
+ids = ["type:HiddenParts", "method:Hooks::render_living_pre", "method:Hooks::render_player_pre"]
+why = "render_living_pre and render_player_pre can squash the vanilla model: HiddenParts carries a per-axis model scale (set_model_scale, model_scale), drawn about the feet along the body with the model's vanilla layers, the picture only. HiddenParts' wire layout gains the scale, so both hooks' calls change for wasm mods."
+migrate = "Rebuild wasm mods that listen to render_living_pre or render_player_pre. Native mods and listeners that never set a scale keep their behaviour: it starts at [1.0; 3]."

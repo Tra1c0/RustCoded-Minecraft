@@ -198,6 +198,23 @@ Typed humanoid parts have separate storage, so all twelve fit alongside the eigh
   `getParentModel()` layers do: a villager's type, profession and level, a spider's eyes. The
   armour, held items and other layers keep every part, and the cape, a layer of its own, stays.
 
+## Squashing a mob's model
+
+`render_living_pre` (and `render_player_pre`) can also draw the vanilla model scaled per axis this
+frame: `hidden.set_model_scale([1.2, 0.6, 1.2])` squashes a mob to 60% of its height and widens it,
+as a mod's pat or squish animation does. `hidden.model_scale()` reads it back; it is `[1.0; 3]`
+unless set, and an axis that isn't a positive finite number keeps 1.
+
+- The axes are those of the hook's `draw`: x across the body, y up, z the way it faces. The model
+  scales about its feet, after `minecraft:scale`, so it stays standing where it stands.
+- Its armour, held items, cape, elytra and the other vanilla layers scale with it.
+- Only the picture: the entity's box, position, eye height and what the server knows don't
+  change, nor does the name tag, shadow, leash or flames.
+- The mods' own geometry isn't scaled: what the hooks draw, a registered renderer, and the layers
+  mods added (`register_entity_layers`), whose `draw` starts at the feet turned with the body as
+  before. A layer that should follow the squash calls `draw.scale(scale)` first, with the same
+  scale; `parts` are posed as unscaled, so the same applies to geometry placed from them.
+
 ## Text and animation in block entities
 
 `BlockEntityDrawContext::text` draws a component under the current pose in font pixels,
