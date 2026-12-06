@@ -109,6 +109,12 @@ jobs:
           toolchain: ${{ steps.rust.outputs.version }}-${{ env.TARGET }}
       - name: The mod vocabulary (HiddenParts, its wire form)
         run: cargo test --locked --profile fast -p horizon-mod-vocab
-      - name: The squashed pose
+      - name: Worldgen (the surface fluid level, the router's extension)
         if: always()
-        run: cargo test --locked --profile fast -p horizon-client --lib -- a_squashed_model
+        run: cargo test --locked --profile fast -p horizon-world --lib -- surface_fluid raised_column fill_noise_fills
+      - name: The Mods screen (import, message box)
+        if: always()
+        run: cargo test --locked --profile fast -p horizon-client-render --lib -- mods_screen mod_import
+      - name: The client (the squashed pose, importing a mod)
+        if: always()
+        run: cargo test --locked --profile fast -p horizon-client --lib -- a_squashed_model mod_import
