@@ -1061,6 +1061,70 @@ mod tests {
         }
     }
 
+    /// Terrain whose top face is y `.0`: solid below it, open above.
+    #[derive(Debug)]
+    struct Ground(i32);
+    impl DensitySampler for Ground {
+        fn sample_value(
+            &self,
+            _: &mut SamplerContext,
+            [_, y, _]: [i32; 3],
+        ) -> Result<f32, SampleError> {
+            Ok((self.0 - y) as f32 - 0.5)
+        }
+    }
+    /// A surface fluid level of 80 west of x 8 and 40 (below the sea) east of it.
+    #[derive(Debug)]
+    struct Lake;
+    impl DensitySampler for Lake {
+        fn sample_value(
+            &self,
+            _: &mut SamplerContext,
+            [x, _, _]: [i32; 3],
+        ) -> Result<f32, SampleError> {
+            Ok(if x < 8 { 80. } else { 40. })
+        }
+    }
+
+    /// Without aquifers, a column whose surface fluid level is above the
+    /// terrain fills with water up to it and the column beside it stays dry;
+    /// the world-surface heightmap stands on the water, the ocean floor on the
+    /// ground.
+    #[test]
+    fn fill_noise_fills_water_to_the_surface_fluid_level() {
+        use crate::worldgen::aquifer::{GlobalFluidPicker, SurfaceFluidPicker};
+        let registry = test_registry();
+        let volume = DensityVolume::new([16, 384, 16], [0, -64, 0], [1, 1, 1]).unwrap();
+        let mut context = SamplerContext::cached();
+        let mut chunk =
+            TerrainChunk::new(ChunkPos::new(0, 0), -64, 384, &registry, Properties).unwrap();
+        let (air, stone, water) = (BlockStateId(0), BlockStateId(2), BlockStateId(3));
+        let picker = SurfaceFluidPicker::new(
+            GlobalFluidPicker::new(63, water, stone, air),
+            Some(std::sync::Arc::new(Lake) as std::sync::Arc<dyn DensitySampler>),
+        );
+        let mut aquifer = DisabledAquifer::new(picker, air);
+        fill_noise(&mut chunk, volume, &Ground(70), &mut context, &mut aquifer, stone).unwrap();
+        let floor = chunk.heightmaps[HeightmapType::OceanFloorWg as usize]
+            .as_ref()
+            .unwrap();
+        let surface = chunk.heightmaps[HeightmapType::WorldSurfaceWg as usize]
+            .as_ref()
+            .unwrap();
+        for z in 0..16 {
+            for x in 0..16 {
+                let level = if x < 8 { 80 } else { 70 };
+                assert_eq!(chunk.block(x, 69, z), stone, "{x} {z}");
+                for y in 70..level {
+                    assert_eq!(chunk.block(x, y, z), water, "{x} {y} {z}");
+                }
+                assert_eq!(chunk.block(x, level, z), air, "{x} {z}");
+                assert_eq!(floor.first_available(x, z).unwrap(), 70);
+                assert_eq!(surface.first_available(x, z).unwrap(), level);
+            }
+        }
+    }
+
     #[test]
     #[ignore = "benchmark"]
     fn benchmark_fill_noise() {

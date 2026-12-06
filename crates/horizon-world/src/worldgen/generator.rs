@@ -12,7 +12,7 @@ use super::{
     anchor::WorldGenerationContext,
     aquifer::{
         AquiferConfig, AquiferField, AquiferSamplers, DisabledAquifer, GlobalFluidPicker,
-        NoiseBasedAquifer, RegistryAquiferBlockStates,
+        NoiseBasedAquifer, RegistryAquiferBlockStates, SurfaceFluidPicker,
     },
     biome::BiomeId,
     biome_chunk::{BiomeChunk, BiomeRegion},
@@ -1052,7 +1052,7 @@ where
             Some(samplers) => Box::new(
                 NoiseBasedAquifer::new(
                     AquiferSamplers::new(samplers.clone()),
-                    self.picker,
+                    self.fluid_picker(),
                     self.root
                         .from_hash_of("minecraft:aquifer")
                         .fork_positional(),
@@ -1063,7 +1063,7 @@ where
                 .map_err(stage("aquifer"))?,
             ),
             None => Box::new(DisabledAquifer::new(
-                self.picker,
+                self.fluid_picker(),
                 data.registry.default_state("minecraft:air").unwrap(),
             )),
         };
@@ -1214,6 +1214,11 @@ where
                 center.z.wrapping_shl(4),
             ))
     }
+    /// The global fluid, with the router's `horizon:surface_fluid_level` if it
+    /// has one. A new picker for each aquifer: it keeps the levels it read.
+    fn fluid_picker(&self) -> SurfaceFluidPicker {
+        SurfaceFluidPicker::new(self.picker, self.router.surface_fluid_level().cloned())
+    }
     /// The Y range `getBaseHeight` and `getBaseColumn` answer for: the noise's, or a superflat
     /// world's whole level (its layers are not bound by any noise settings).
     fn column_range(&self) -> (i32, i32) {
@@ -1324,7 +1329,7 @@ where
                 .and_then(|blocks| {
                     NoiseBasedAquifer::new(
                         AquiferSamplers::new(samplers.clone()),
-                        self.picker,
+                        self.fluid_picker(),
                         self.root
                             .from_hash_of("minecraft:aquifer")
                             .fork_positional(),
@@ -1338,7 +1343,7 @@ where
                 None => return,
             },
             None => Box::new(DisabledAquifer::new(
-                self.picker,
+                self.fluid_picker(),
                 self.data.registry.default_state("minecraft:air").unwrap(),
             )),
         };
@@ -2444,7 +2449,7 @@ where
             .sample_volume(&mut context, &mut densities, volume)
             .map_err(stage("far density"))?;
         let aquifer = DisabledAquifer::new(
-            self.picker,
+            self.fluid_picker(),
             self.data.registry.default_state("minecraft:air").unwrap(),
         );
         // Interpolate the supplied lattice, never the physical bounding volume.

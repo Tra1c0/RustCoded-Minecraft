@@ -144,6 +144,9 @@ pub struct NoiseBasedAquifer<P, F, B> {
     size_x: i32,
     size_z: i32,
     statuses: Vec<Option<FluidStatus>>,
+    /// With a picker whose level varies by column: for each cell that took
+    /// the global fluid, the y it was picked at. Empty otherwise.
+    surface_picks: Vec<Option<i32>>,
     locations: Vec<i64>,
     /// Each drawn location as `BlockPos.getX/Y/Z` read it back.
     points: Vec<[i32; 3]>,
@@ -155,6 +158,8 @@ pub struct NoiseBasedAquifer<P, F, B> {
     cells: Cells,
     skip_above_y: i32,
     schedule: bool,
+    /// [`FluidPicker::varies_by_column`], read once.
+    columns: bool,
 }
 impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquifer<P, F, B> {
     /// The positional factory is the caller's aquifer factory, not the world's
@@ -197,6 +202,14 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             .try_reserve_exact(count)
             .map_err(|_| AquiferError::Allocation)?;
         statuses.resize(count, None);
+        let columns = picker.varies_by_column();
+        let mut surface_picks = Vec::new();
+        if columns {
+            surface_picks
+                .try_reserve_exact(count)
+                .map_err(|_| AquiferError::Allocation)?;
+            surface_picks.resize(count, None);
+        }
         let mut locations = Vec::new();
         locations
             .try_reserve_exact(count)
@@ -216,6 +229,7 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             size_x: sizes[0],
             size_z: sizes[2],
             statuses,
+            surface_picks,
             locations,
             points,
             surfaces: HashMap::new(),
@@ -230,6 +244,7 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             },
             skip_above_y: 0,
             schedule: false,
+            columns,
         };
         let max_surface = result
             .max_surface_level(
@@ -271,6 +286,9 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
     /// vanilla fluid rules depend only on y; a picker that varies with x/z keeps
     /// the per-block call by answering `None`.
     pub fn air_above_y(&self) -> Option<i32> {
+        if self.columns {
+            return None;
+        }
         let center = self.picker.compute([0, i32::MAX, 0]);
         let east = self.picker.compute([i32::MAX, i32::MAX, i32::MAX]);
         let west = self.picker.compute([i32::MIN, i32::MAX, i32::MIN]);
@@ -300,8 +318,24 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
         let level = self
             .sample(AquiferField::SurfaceLevel, context, [x, 0, z])?
             .floor() as i32;
+        let level = self.open_water([x, z], level);
         self.surfaces.insert(key, level);
         Ok(level)
+    }
+    /// A column whose surface fluid stands above the sea level is open water
+    /// to the surface checks: its surface is at most 9 below that level, so
+    /// that the level is above `surface + 8`, as at a vanilla sea's columns.
+    /// The checks read the aquifer's estimate of the terrain (its
+    /// `surface_level` root), so a shallow lake would otherwise count as dry
+    /// ground and come out as air. Vanilla's pickers raise no column.
+    fn open_water(&self, column: [i32; 2], surface: i32) -> i32 {
+        if !self.columns {
+            return surface;
+        }
+        match self.picker.raised_level(column) {
+            Some(level) => surface.min(level.wrapping_sub(9)),
+            None => surface,
+        }
     }
     fn max_surface_level(
         &mut self,
@@ -337,14 +371,12 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             for x in 0..sizes[0] {
                 let value = (buffer[index] as f64).floor() as i32;
                 index += 1;
-                self.surfaces.insert(
-                    ChunkPos::new(
-                        low[0].wrapping_add(x).wrapping_shl(2),
-                        low[1].wrapping_add(z).wrapping_shl(2),
-                    )
-                    .pack(),
-                    value,
-                );
+                let column = [
+                    low[0].wrapping_add(x).wrapping_shl(2),
+                    low[1].wrapping_add(z).wrapping_shl(2),
+                ];
+                let value = self.open_water(column, value);
+                self.surfaces.insert(ChunkPos::new(column[0], column[1]).pack(), value);
                 maximum = maximum.max(value);
             }
         }
@@ -465,6 +497,28 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             None => self.compute_status(context, index),
         }
     }
+    /// [`Self::status`] for the block column `[x, z]`. With a picker whose
+    /// level varies by column, a cell that took the global fluid stands for
+    /// the block's own column, picked at the same y: the global water is each
+    /// column's, so a raised lake neither spreads to a lower column beside it
+    /// nor leaves holes or barriers where a cell of that column is closest.
+    /// Cells of local aquifers keep their level. Where no column nearby is
+    /// raised this is the cell's status.
+    #[inline(always)]
+    fn column_status(
+        &mut self,
+        context: &mut SamplerContext,
+        index: usize,
+        [x, z]: [i32; 2],
+    ) -> Result<FluidStatus, AquiferError> {
+        let status = self.status(context, index)?;
+        if self.columns
+            && let Some(y) = self.surface_picks[index]
+        {
+            return Ok(self.picker.compute([x, y, z]));
+        }
+        Ok(status)
+    }
     #[inline(never)]
     fn compute_status(
         &mut self,
@@ -472,15 +526,21 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
         index: usize,
     ) -> Result<FluidStatus, AquiferError> {
         let [x, y, z] = self.points[index];
-        let status = self.compute_fluid(context, [x, y, z])?;
+        let (status, pick) = self.compute_fluid(context, [x, y, z])?;
         self.statuses[index] = Some(status);
+        if self.columns {
+            self.surface_picks[index] = pick;
+        }
         Ok(status)
     }
+    /// The cell's status, and the y its global fluid was picked at when it took
+    /// the global fluid: at the surface (above its own surface, or near a
+    /// column whose surface is under the fluid) or as a flooded aquifer.
     fn compute_fluid(
         &mut self,
         context: &mut SamplerContext,
         [x, y, z]: [i32; 3],
-    ) -> Result<FluidStatus, AquiferError> {
+    ) -> Result<(FluidStatus, Option<i32>), AquiferError> {
         let global = self.picker.compute([x, y, z]);
         let upper = y.wrapping_add(12);
         let lower = y.wrapping_sub(12);
@@ -493,7 +553,7 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             let adjusted = surface.wrapping_add(8);
             let center = dx == 0 && dz == 0;
             if center && lower > adjusted {
-                return Ok(global);
+                return Ok((global, Some(y)));
             }
             let above = upper > adjusted;
             if above || center {
@@ -503,7 +563,7 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
                         center_fluid = true;
                     }
                     if above {
-                        return Ok(status);
+                        return Ok((status, Some(adjusted)));
                     }
                 }
             }
@@ -526,7 +586,9 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
         {
             state = self.blocks.lava();
         }
-        Ok(FluidStatus { level, state })
+        // A flooded aquifer reaches the global fluid's level at the cell.
+        let pick = (level == global.level && state == global.state).then_some(y);
+        Ok((FluidStatus { level, state }, pick))
     }
     fn compute_surface_level(
         &self,
@@ -695,12 +757,12 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
         distances: [i32; 4],
         indices: [usize; 4],
     ) -> Result<Option<BlockStateId>, AquiferError> {
-        let a = self.status(context, indices[0])?;
+        let a = self.column_status(context, indices[0], [x, z])?;
         let s01 = similarity(distances[0], distances[1]);
         let candidate = a.at(y, self.blocks.air());
         if s01 <= 0. {
             self.schedule = if s01 >= FLOWING_UPDATE_SIMILARITY {
-                a != self.status(context, indices[1])?
+                a != self.column_status(context, indices[1], [x, z])?
             } else {
                 false
             };
@@ -717,12 +779,12 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             return Ok(Some(candidate));
         }
         let mut memo = f64::NAN;
-        let b = self.status(context, indices[1])?;
+        let b = self.column_status(context, indices[1], [x, z])?;
         if density + s01 * self.pressure(context, [x, y, z], &mut memo, a, b)? > 0. {
             self.schedule = false;
             return Ok(None);
         }
-        let c = self.status(context, indices[2])?;
+        let c = self.column_status(context, indices[2], [x, z])?;
         let s02 = similarity(distances[0], distances[2]);
         if s02 > 0.
             && density + s01 * s02 * self.pressure(context, [x, y, z], &mut memo, a, c)? > 0.
@@ -742,7 +804,7 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             || (s02 >= FLOWING_UPDATE_SIMILARITY && a != c)
             || (s02 >= FLOWING_UPDATE_SIMILARITY
                 && similarity(distances[0], distances[3]) >= FLOWING_UPDATE_SIMILARITY
-                && a != self.status(context, indices[3])?);
+                && a != self.column_status(context, indices[3], [x, z])?);
         Ok(Some(candidate))
     }
 }
@@ -753,9 +815,12 @@ fn similarity(a: i32, b: i32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worldgen::aquifer::GlobalFluidPicker;
+    use crate::worldgen::aquifer::{GlobalFluidPicker, SurfaceFluidPicker};
     use horizon_core::nbt::Tag;
-    use horizon_core::{density::DensitySampler, random::LegacyPositionalRandom};
+    use horizon_core::{
+        density::{ConstantSampler, DensitySampler},
+        random::LegacyPositionalRandom,
+    };
     use std::sync::Arc;
 
     /// States as `(name, level)`; each name's first state is its default.
@@ -1134,6 +1199,143 @@ mod tests {
             surfaces.sort();
             want.sort();
             assert_eq!(surfaces, want);
+        }
+    }
+
+    /// A surface fluid level at or below the sea level everywhere changes
+    /// nothing: the same blocks, pending updates, errors, cached cells and
+    /// surfaces as the global picker, bit for bit, swept as the fill does.
+    #[test]
+    fn surface_fluid_at_or_below_the_sea_level_changes_nothing() {
+        let registry = registry(&STATES);
+        let air = registry.default_state("minecraft:air").unwrap();
+        let water = registry.default_state("minecraft:water").unwrap();
+        let lava = registry.default_state("minecraft:lava").unwrap();
+        let global = GlobalFluidPicker::new(63, water, lava, air);
+        for (seed, chunk, level) in [(7, [0, 0], 63.9), (-3, [-5, 12], -100.)] {
+            let volume =
+                DensityVolume::new([16, 384, 16], [chunk[0] * 16, -64, chunk[1] * 16], [1; 3])
+                    .unwrap();
+            let mut context = SamplerContext::cached();
+            let level = Arc::new(ConstantSampler(level)) as Arc<dyn DensitySampler>;
+            let mut candidate = NoiseBasedAquifer::new(
+                samplers(),
+                SurfaceFluidPicker::new(global, Some(level)),
+                LegacyPositionalRandom::new(seed),
+                RegistryAquiferBlockStates::new(&registry).unwrap(),
+                volume,
+                &mut context,
+            )
+            .unwrap();
+            let mut reference = NoiseBasedAquifer::new(
+                samplers(),
+                global,
+                LegacyPositionalRandom::new(seed),
+                RegistryAquiferBlockStates::new(&registry).unwrap(),
+                volume,
+                &mut context,
+            )
+            .unwrap();
+            assert_eq!(candidate.air_above_y(), None);
+            assert_eq!(
+                candidate.skip_sampling_above_y(),
+                reference.skip_sampling_above_y()
+            );
+            let [bx, bz] = [chunk[0] * 16, chunk[1] * 16];
+            for z in 0..16 {
+                for x in 0..16 {
+                    for y in (-64..320).rev() {
+                        let position = [bx + x, y, bz + z];
+                        let h = hash(seed as u32 ^ 77, position[0], y, position[2]);
+                        let density = match h % 64 {
+                            0 => f64::NAN,
+                            1..=6 => 0.2,
+                            _ => -f64::from(h % 1000) / 1500.,
+                        };
+                        let got = candidate.compute_substance(&mut context, position, density);
+                        let want = reference.compute_substance(&mut context, position, density);
+                        match (&got, &want) {
+                            (Ok(got), Ok(want)) => assert_eq!(got, want, "{position:?}"),
+                            (Err(got), Err(want)) => {
+                                assert_eq!(got.to_string(), want.to_string(), "{position:?}")
+                            }
+                            _ => panic!("{position:?}: {got:?} vs {want:?}"),
+                        }
+                        assert_eq!(
+                            candidate.should_schedule_fluid_update(),
+                            reference.should_schedule_fluid_update(),
+                            "{position:?}"
+                        );
+                    }
+                }
+            }
+            assert!(candidate.cached_cells().eq(reference.cached_cells()));
+            let mut surfaces: Vec<_> = candidate.cached_surfaces().collect();
+            let mut want: Vec<_> = reference.cached_surfaces().collect();
+            surfaces.sort();
+            want.sort();
+            assert_eq!(surfaces, want);
+        }
+    }
+
+    /// The surface fluid's level: 80 west of x 8, 40 (below the sea) east of it.
+    #[derive(Debug)]
+    struct Lake;
+    impl DensitySampler for Lake {
+        fn sample_value(
+            &self,
+            _: &mut SamplerContext,
+            [x, _, _]: [i32; 3],
+        ) -> Result<f32, SampleError> {
+            Ok(if x < 8 { 80. } else { 40. })
+        }
+    }
+
+    /// Open air over terrain the aquifer estimates at y 30: west of x 8 the
+    /// water stands to the surface fluid's level 80, east of it to the sea
+    /// level, with no water, barrier or hole across the edge, both below and
+    /// above the aquifer's skip height.
+    #[test]
+    fn a_raised_column_fills_to_its_level_and_the_column_beside_it_does_not() {
+        let registry = registry(&STATES);
+        let air = registry.default_state("minecraft:air").unwrap();
+        let water = registry.default_state("minecraft:water").unwrap();
+        let lava = registry.default_state("minecraft:lava").unwrap();
+        let constant = |value| Arc::new(ConstantSampler(value)) as Arc<dyn DensitySampler>;
+        // Barrier, floodedness, spread, lava, exclusion, surface level.
+        let samplers = AquiferSamplers::new([
+            constant(0.),
+            constant(0.),
+            constant(0.),
+            constant(0.),
+            constant(0.),
+            constant(30.),
+        ]);
+        let picker = SurfaceFluidPicker::new(
+            GlobalFluidPicker::new(63, water, lava, air),
+            Some(Arc::new(Lake) as Arc<dyn DensitySampler>),
+        );
+        let volume = DensityVolume::new([16, 384, 16], [0, -64, 0], [1; 3]).unwrap();
+        let mut context = SamplerContext::cached();
+        let mut aquifer = NoiseBasedAquifer::new(
+            samplers,
+            picker,
+            LegacyPositionalRandom::new(5),
+            RegistryAquiferBlockStates::new(&registry).unwrap(),
+            volume,
+            &mut context,
+        )
+        .unwrap();
+        assert_eq!(aquifer.skip_sampling_above_y(), 70);
+        for z in 0..16 {
+            for x in 0..16 {
+                let level = if x < 8 { 80 } else { 63 };
+                for y in (60..=100).rev() {
+                    let want = if y < level { water } else { air };
+                    let got = aquifer.compute_substance(&mut context, [x, y, z], -1.);
+                    assert_eq!(got.unwrap(), Some(want), "{x} {y} {z}");
+                }
+            }
         }
     }
 }

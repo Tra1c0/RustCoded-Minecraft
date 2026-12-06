@@ -38,6 +38,11 @@ meal still place vanilla's features.
 function, the overworld noise settings (sea level 70, no aquifers, a new final density with a new noise added), a placed feature and a
 biome tag. Every site must match vanilla with the pack and differ from Horizon without it.
 
+A noise router may also name Horizon's own `horizon:surface_fluid_level`, a density function of the column that raises the
+global fluid above `sea_level` there (`router.rs`, `aquifer::SurfaceFluidPicker`); vanilla data never has it, and without it the
+terrain is vanilla's. What it does and what a pack must guarantee:
+[dimension-shape.md](modding/src/how-to/world/dimension-shape.md#water-above-the-sea-level).
+
 Packs must be written for 26.3: its worldgen formats differ from 26.2's (density functions take `left`/`right`, `gradient` replaces
 `y_clamped_gradient`, noises take `base_octave`/`octave_count`, block states are strings, surface rules became the `material_rule` and
 `material_condition` registries, configured features lost `config`). Vanilla 26.3 refuses a 26.2 worldgen pack as Horizon does.

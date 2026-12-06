@@ -140,6 +140,8 @@ level the game uses for the level: mob spawning and behaviour (drowned, turtles,
 Terrain and aquifers are built with the generator's own sea level, which for a noise level is the noise settings' and
 which `DimensionSettings::sea_level` never changes: it only gives `level.sea_level(host)` a value for a generator that has
 none, so it does not move where the water is.
+Water above the sea level, for lakes and rivers in the mountains, comes from the noise router: see
+[Water above the sea level](#water-above-the-sea-level).
 
 ## Day clocks
 
@@ -352,3 +354,61 @@ twice stop the game at startup with a message naming the mod. Density JSON namin
 registered, say after its mod was removed, fails to load, naming the type. A wasm mod's registrar
 refuses `register_density_function_type`, naming the type, but a wasm mod's data pack can name a
 type a native mod registered. A type can't take other density functions as its inputs yet.
+
+### Water above the sea level
+
+The noise generator fills its default fluid up to the noise settings' `sea_level` and no higher.
+Horizon reads one more entry of the `noise_router`, `horizon:surface_fluid_level`: a density
+function of the column giving the Y the water stands at there. Where it is above the sea level, the
+column's water rises to it, so a basin or valley of the terrain below that Y holds a lake or a river.
+It is any density JSON: a registered name, an inline function, or a mod's density function type.
+It is asked at y = 0, once per column, and floored to a whole block (80.7 fills up to and
+including y 79). Vanilla's data never has the entry (vanilla Java ignores it); without it, and in
+every column where it is at or below the sea level, the terrain is exactly vanilla's.
+
+```json
+"noise_router": {
+  "final_density": "mymod:terrain",
+  "horizon:surface_fluid_level": "mymod:water_level",
+  ...
+}
+```
+
+How the water fills:
+
+- Without aquifers (`"aquifers": null` in the noise settings), every open block of the column (final
+  density at or below zero) below the level is water: the lake or river, and also caves and
+  overhangs below the level in that column.
+- With aquifers, the water at the surface, and flooded aquifers, take the level of the block's own
+  column, as vanilla's take the sea level; local aquifers underground and the barriers around them
+  are vanilla's. The aquifer treats a raised column as open water (its `surface_level` estimate is
+  taken as at most 9 below the level there), so shallow water fills too. A cave under a raised
+  column can fill to its level, and where it runs on under a column that is not raised, the water
+  ends at the column's edge.
+- The lava below y −54 stays. The surface rule's `water` condition, the heightmaps (the ocean floor
+  under the water, the world surface on it), light, structures' base heights, far terrain and
+  features that test the blocks (freezing, kelp, seagrass, lily pads where their biome places them)
+  see the water as they see the sea's.
+
+The engine does not check that the water is held. The function must make it so:
+
+- A lake's level is constant over its basin and never above the lowest point of its rim. The water
+  fills each column to that column's level whether or not its neighbours hold it: a column beside the
+  lake whose ground is below the level, and which the function does not raise, gets no water, so the
+  lake stands there as a wall. Generated water stays as placed until a block next to it changes,
+  then flows like any water.
+- A river's level follows its bed, at least one block above it in the channel and no higher than
+  the banks. A step in the level is a step in the water's surface.
+- Raising the level under solid ground changes nothing on the surface, so the level may run on past
+  the shore under the rim; only caves and overhangs below it there fill.
+- The function is pure in the seed and the column, and cheap: each aquifer, a chunk's fill, a
+  structure's height query and a far terrain tile ask every column they touch once, in a sampler
+  context of their own (without the beardifier or old-world blending). A sampling error or a
+  non-finite value leaves the column at the sea level.
+
+What still goes by the sea level: surface rules' `y_above` anchors (a beach's sand bands), the frozen
+ocean's icebergs, `blue_ice` and `iceberg` features, ocean structures (ruins, shipwrecks, buried
+treasure, monuments), and mob spawning: cod, salmon, pufferfish, squid and dolphins (and tropical
+fish, except in biomes tagged `allows_tropical_fish_spawns_at_any_height`) spawn only from 13 below the sea level up to it, so a lake above the sea
+has none, and drowned outside rivers spawn only below sea level − 5. A chunk generator of a mod's
+own writes its own water and does not read this entry.

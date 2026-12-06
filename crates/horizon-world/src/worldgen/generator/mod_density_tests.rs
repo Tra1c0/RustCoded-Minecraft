@@ -277,6 +277,53 @@ fn chunk_fill_far_terrain_and_structure_height_read_the_mods_density() {
     }
 }
 
+/// The router's `horizon:surface_fluid_level` over the mod's ramp, without aquifers: where the
+/// ramp's surface is below the level, water stands on it up to the level; where it is above,
+/// the column is as before. Structures' base height sees the water on the world surface and the
+/// ground under it on the ocean floor.
+#[test]
+fn the_surface_fluid_level_fills_water_above_the_sea_level() {
+    install();
+    let Some(root) = resources() else { return };
+    let data = data(&root);
+    let (ramp, seed, level) = (Ramp { base: 70.37 }, 12345, 80);
+    let pipeline = pipeline(&data, seed, true, |settings| {
+        settings["aquifers"] = Value::Null;
+        settings["ore_veins_enabled"] = false.into();
+        settings["noise_router"]["final_density"] =
+            serde_json::json!({"type": "worldgen_test:ramp", "base": 70.37});
+        settings["noise_router"][NoiseRouter::SURFACE_FLUID_LEVEL] = level.into();
+    })
+    .expect("pipeline");
+    let mut worker = OverworldGenerator {
+        pipeline: pipeline.clone(),
+        noise_clamped: None,
+    }
+    .worker();
+    // Chunk 0 0's surface is at y 74 to 77, chunk 4 -2's above 83.
+    for (cx, cz) in [(0, 0), (4, -2)] {
+        let chunk = worker.generate_proto(ChunkPos::new(cx, cz)).unwrap();
+        for i in 0..16 {
+            let (x, z) = (cx * 16 + i, cz * 16 + 15 - i);
+            let surface = ramp.surface(x, z, seed);
+            assert_eq!(filled_top(&chunk, x, z), surface.max(level), "{x} {z}");
+            for y in surface..level {
+                assert_eq!(chunk.block_name(x, y, z), "minecraft:water", "{x} {y} {z}");
+            }
+            assert_eq!(
+                pipeline.base_height(x, z, HeightmapType::OceanFloorWg),
+                surface,
+                "ocean floor at {x} {z}"
+            );
+            assert_eq!(
+                pipeline.base_height(x, z, HeightmapType::WorldSurfaceWg),
+                surface.max(level),
+                "world surface at {x} {z}"
+            );
+        }
+    }
+}
+
 /// Chunk fill, far terrain and structure height pass whole volumes to the mod, never single
 /// points, and the node keeps the graph pointwise, so chunk fill can reuse lattice samples.
 #[test]
