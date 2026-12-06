@@ -5,8 +5,9 @@ like vanilla 26.3.
 
 ## Installing a mod
 
-Install a mod from the launcher's **Mods** page or from the game's **Options > Mods > Browse Mods**, or copy its
-file by hand into the game folder (the folder that holds `options.txt`):
+Install a mod from the launcher's **Mods** page, from the game's **Options > Mods > Browse Mods**, with the Mods
+screen's **Import Mod...** (below), or copy its file by hand into the game folder (the folder that holds
+`options.txt`):
 
 | Mod | Goes in | What happens next |
 | --- | --- | --- |
@@ -27,6 +28,7 @@ A newly installed mod is off.
 
 - A mod installed from the launcher's **Mods** page turns on there, or with `horizon-launcher mods enable <project>`.
 - A mod you copied in by hand turns on with a line `mod.<id>:true` in `horizon-mods.txt`, beside `options.txt`.
+- A mod imported on the Mods screen is on as soon as it is in.
 
 A content mod that holds only assets and reloadable data (textures, models, sounds, languages, recipes, tags,
 loot, advancements and functions) starts working as soon as it is installed from Browse Mods: the game reloads
@@ -50,6 +52,15 @@ id, version, license, authors, credits and description:
 - A mod that is installed but off says so. A mod that could not load shows the reason in red.
 
 The screen has no on/off switch; the launcher and `horizon-mods.txt` decide which mods run.
+
+**Import Mod...** brings in a content or WebAssembly mod's `.hmod` from anywhere: on Windows it opens the system's
+file dialog; elsewhere it opens the mods folder for you to put the file in. Dropping an `.hmod` on the screen does
+the same on every system. The game reads the file first (its manifest, id, version and content API) and runs none
+of it, copies it to `horizon-mods/<id>.hmod`, turns it on and shows its row at once. A mod the game can switch to
+while it runs (assets and reloadable data only) works at once; any other loads when the game restarts, and the
+screen says which. If the mods folder already has the mod, the screen shows both versions and asks before it
+replaces it (every copy with that id). A native mod is refused: the launcher builds those into the game. Import is
+off while a world is open, and an import that fails says why on the screen.
 
 ## Horizon's own mods
 

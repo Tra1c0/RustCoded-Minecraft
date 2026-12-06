@@ -2,8 +2,10 @@
 //! mods on the left and, for the selected one, a scrollable panel with its name, id, version,
 //! license, authors, credits and description over Homepage, Issues and Config buttons. There is
 //! no switch on it: which mods run is the launcher's choice, as the loader's is in NeoForge.
-//! [`ModsScreen::draw`] gives the screen's GUI calls; the options screens host it as
-//! `Page::Mods`.
+//! Horizon's Import Mod... button (and an `.hmod` dropped on the screen) brings a mod file in;
+//! the game reads and copies it, and the screen's message box asks before it replaces a mod and
+//! says what was done. [`ModsScreen::draw`] gives the screen's GUI calls; the options screens
+//! host it as `Page::Mods`.
 use crate::{
     font::Patch,
     hud::HudAtlas,
@@ -13,7 +15,7 @@ use crate::{
     text::{Style, Text},
 };
 use horizon_hooks::mod_links::{self, Links};
-use std::{cell::Cell, collections::HashMap, sync::Arc};
+use std::{cell::Cell, collections::HashMap, path::PathBuf, sync::Arc};
 
 /// `HeaderAndFooterLayout(8, 38)`: the room above and below the content.
 const HEADER_H: i32 = 8;
@@ -47,6 +49,10 @@ const GOLD: u32 = 0xFFAA00;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     None,
+    /// The Import Mod... button: the game asks for an `.hmod` to import.
+    Import,
+    /// Yes on the message box's question: import the `.hmod` at this path over the installed mod.
+    Replace(PathBuf),
     /// The Open Mods Folder button.
     OpenFolder,
     /// The Back button.
@@ -108,6 +114,16 @@ impl Entry {
     }
 }
 
+/// The message box over the screen (`ConfirmScreen`, `AlertScreen`): whether an `.hmod` replaces
+/// an installed mod, or what an import did.
+#[derive(Clone, Debug)]
+struct Notice {
+    title: Text,
+    message: Text,
+    /// Yes and No: Yes imports this file. Without one, the box has Done alone.
+    replace: Option<PathBuf>,
+}
+
 /// A scroll position and the scrollbar press that holds it (`AbstractScrollArea`).
 #[derive(Clone, Debug, Default)]
 struct Scroll {
@@ -167,8 +183,8 @@ struct Geo {
     panel: [i32; 4],
     /// Homepage, Issues and Config.
     buttons: [[i32; 4]; 3],
-    /// Open Mods Folder and Back.
-    footer: [[i32; 4]; 2],
+    /// Import Mod..., Open Mods Folder and Back.
+    footer: [[i32; 4]; 3],
 }
 
 fn hit(r: [i32; 4], x: f64, y: f64) -> bool {
@@ -253,6 +269,8 @@ pub struct ModsScreen {
     /// The panel's contents' height as last drawn, for scrolling.
     panel_content: Cell<i32>,
     panel_pinned: Cell<i32>,
+    /// The message box over the screen, if one is open.
+    notice: Option<Notice>,
 }
 
 impl ModsScreen {
@@ -347,6 +365,7 @@ impl ModsScreen {
             panel: Scroll::default(),
             panel_content: Cell::new(0),
             panel_pinned: Cell::new(0),
+            notice: None,
         };
         screen.place();
         screen.refresh();
@@ -368,8 +387,8 @@ impl ModsScreen {
         let button_w = (panel_w / 3 - 1).max(0);
         let gap = (panel_w + 2 * FRAME_PAD - 3 * button_w) / 4;
         let button_y = HEADER_H + view + (BUTTONS_H - CONTROL_H);
-        let footer_w = ((self.width - 4) / 2).clamp(1, 150);
-        let footer_x = (self.width - (2 * footer_w + 4)) / 2;
+        let footer_w = ((self.width - 8) / 3).clamp(1, 150);
+        let footer_x = (self.width - (3 * footer_w + 8)) / 2;
         let footer_y = self.height - FOOTER_H + 6 + 5;
         Geo {
             search: [left, top, search_w, CONTROL_H],
@@ -389,7 +408,7 @@ impl ModsScreen {
                     CONTROL_H,
                 ]
             }),
-            footer: [0, 1].map(|i| [footer_x + i * (footer_w + 4), footer_y, footer_w, 20]),
+            footer: [0, 1, 2].map(|i| [footer_x + i * (footer_w + 4), footer_y, footer_w, 20]),
         }
     }
     /// Puts the search box where the layout has it.
@@ -500,6 +519,89 @@ impl ModsScreen {
             self.refresh();
         }
         true
+    }
+
+    /// Asks whether the `.hmod` at `path` replaces an installed mod: Yes answers
+    /// [`Action::Replace`].
+    pub fn ask_replace(&mut self, title: Text, message: Text, path: PathBuf) {
+        self.search.focused = false;
+        self.notice = Some(Notice {
+            title,
+            message,
+            replace: Some(path),
+        });
+    }
+    /// Says what an import did, or why it didn't, until Done.
+    pub fn tell(&mut self, title: Text, message: Text) {
+        self.search.focused = false;
+        self.notice = Some(Notice {
+            title,
+            message,
+            replace: None,
+        });
+    }
+    /// Whether the message box is open over the screen.
+    pub fn noticing(&self) -> bool {
+        self.notice.is_some()
+    }
+    /// Escape on the message box: No, or Done.
+    pub fn dismiss(&mut self) -> bool {
+        self.notice.take().is_some()
+    }
+    /// The screen over `mods` listed again (a mod was imported), at this size and sort, with
+    /// mod `id` selected and scrolled to.
+    pub fn relisted(&self, mods: &ModList, id: &str) -> Self {
+        let mut screen = Self::new(self.width, self.height, self.in_world, mods);
+        screen.descending = self.descending;
+        screen.refresh();
+        if let Some(entry) = screen.entries.iter().position(|e| e.id == id) {
+            screen.select(entry);
+            screen.step(0);
+        }
+        screen
+    }
+    /// The message box's layout, as `ConfirmScreen`'s: the title, the message's lines, and its
+    /// buttons (Yes and No, or Done).
+    fn notice_layout(
+        &self,
+        m: &Measure,
+        n: &Notice,
+    ) -> ((i32, i32), (Vec<(Text, i32)>, i32, i32), Vec<[i32; 4]>) {
+        let max = (self.width - 50).max(1);
+        let lines = d::label_lines(m, &n.message, max, 15, &Style::default());
+        let mw = d::label_width(&lines, max);
+        let mh = lines.len() as i32 * 9;
+        let tw = m.width(&n.title);
+        let col = tw.max(mw).max(304);
+        let total = 9 + 8 + mh + 8 + 36;
+        let lx = (self.width - col) / 2;
+        let ly = (self.height - total) / 2;
+        let cell = |w: i32| lx + (col - w) / 2;
+        let by = ly + 9 + 8 + mh + 8 + 16;
+        let buttons = if n.replace.is_some() {
+            let bx = cell(304);
+            vec![[bx, by, 150, 20], [bx + 154, by, 150, 20]]
+        } else {
+            vec![[cell(150), by, 150, 20]]
+        };
+        ((cell(tw), ly), (lines, cell(mw), ly + 17), buttons)
+    }
+    /// A click while the message box is open: only its buttons answer.
+    fn notice_click(&mut self, m: &Measure, x: f64, y: f64) -> (Action, bool) {
+        let Some(n) = self.notice.clone() else {
+            return (Action::None, false);
+        };
+        let (.., buttons) = self.notice_layout(m, &n);
+        for (i, r) in buttons.into_iter().enumerate() {
+            if hit(r, x, y) {
+                self.notice = None;
+                return match (i, n.replace) {
+                    (0, Some(path)) => (Action::Replace(path), true),
+                    _ => (Action::None, true),
+                };
+            }
+        }
+        (Action::None, false)
     }
 
     /// What the panel holds for `e`, each item's place below the panel's top, and the height.
@@ -684,17 +786,21 @@ impl ModsScreen {
 
     /// A left click: what it asks of the game, and whether it sounds as a button.
     pub fn click(&mut self, m: &Measure, x: f64, y: f64) -> (Action, bool) {
+        if self.notice.is_some() {
+            return self.notice_click(m, x, y);
+        }
         self.place();
         let g = self.geo();
         for (i, r) in g.footer.into_iter().enumerate() {
             if hit(r, x, y) {
                 self.search.focused = false;
-                let action = if i == 0 {
-                    Action::OpenFolder
-                } else {
-                    Action::Back
+                // A world holds its mods: an import waits until it is left.
+                return match i {
+                    0 if self.in_world => (Action::None, false),
+                    0 => (Action::Import, true),
+                    1 => (Action::OpenFolder, true),
+                    _ => (Action::Back, true),
                 };
-                return (action, true);
             }
         }
         if hit(g.search, x, y) {
@@ -808,6 +914,9 @@ impl ModsScreen {
     }
     /// The mouse wheel over the list or the panel.
     pub fn scroll(&mut self, x: f64, y: f64, amount: f64) {
+        if self.notice.is_some() {
+            return;
+        }
         let g = self.geo();
         if hit(g.list, x, y) {
             let content = self.list_content();
@@ -839,6 +948,31 @@ impl ModsScreen {
     pub fn draw(&self, m: &Measure, mouse: (i32, i32), blink_ms: u64, now_ms: i64) -> Vec<Draw> {
         let g = self.geo();
         let mut out = Vec::new();
+        // The message box stands in for the screen, as `ConfirmScreen` does.
+        if let Some(n) = &self.notice {
+            let ((tx, ty), (lines, mx, my), buttons) = self.notice_layout(m, n);
+            d::string_widget(&mut out, m, &n.title, tx, ty, 0);
+            d::label(&mut out, &lines, mx, my, self.width - 50, true);
+            let keys: &[&str] = if n.replace.is_some() {
+                &["gui.yes", "gui.no"]
+            } else {
+                &["gui.done"]
+            };
+            for (r, key) in buttons.into_iter().zip(keys) {
+                let hover = d::inside(mouse, r[0], r[1], r[2], r[3]);
+                crate::widgets::widget_cursor(hover, true);
+                let text = tr(key);
+                crate::widgets::record(
+                    &text.plain(),
+                    [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32],
+                    true,
+                );
+                d::button(
+                    &mut out, m, &text, r[0], r[1], r[2], r[3], true, hover, now_ms,
+                );
+            }
+            return out;
+        }
         let prefix = if self.in_world { "inworld_" } else { "" };
         let separator_at = |out: &mut Vec<Draw>, name: &str, x: i32, y: i32, w: i32| {
             d::blit(
@@ -1034,11 +1168,16 @@ impl ModsScreen {
         }
 
         // The footer.
-        let labels = [tr("horizon.mods.open_folder"), tr("gui.back")];
+        let labels = [
+            tr("horizon.mods.import"),
+            tr("horizon.mods.open_folder"),
+            tr("gui.back"),
+        ];
         for (i, (r, label)) in g.footer.into_iter().zip(&labels).enumerate() {
             let hover = d::inside(mouse, r[0], r[1], r[2], r[3]);
-            crate::widgets::widget_cursor(hover, true);
-            if i == 1 {
+            let active = i != 0 || !self.in_world;
+            crate::widgets::widget_cursor(hover, active);
+            if i == 2 {
                 crate::widgets::declare_action(
                     crate::widgets::Action::Back,
                     [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32],
@@ -1048,10 +1187,19 @@ impl ModsScreen {
             crate::widgets::record(
                 &label.plain(),
                 [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32],
-                true,
+                active,
             );
             d::button(
-                &mut out, m, label, r[0], r[1], r[2], r[3], true, hover, now_ms,
+                &mut out,
+                m,
+                label,
+                r[0],
+                r[1],
+                r[2],
+                r[3],
+                active,
+                hover && active,
+                now_ms,
             );
         }
         if let Some(tooltip) = tooltip {
@@ -1400,7 +1548,16 @@ mod tests {
                 Action::OpenFolder,
                 Action::Back,
             ];
-            for (bounds, action) in g.buttons.into_iter().chain(g.footer).zip(expected) {
+            // Over a world, Import Mod... is there but does nothing.
+            assert!(fits(g.footer[0]), "{width}x{height}: Import exceeds viewport");
+            let (x, y) = centre(g.footer[0]);
+            assert_eq!(screen.click(&m, x, y), (Action::None, false));
+            for (bounds, action) in g
+                .buttons
+                .into_iter()
+                .chain(g.footer.into_iter().skip(1))
+                .zip(expected)
+            {
                 assert!(
                     fits(bounds),
                     "{width}x{height}: button {bounds:?} exceeds viewport"
@@ -1479,7 +1636,7 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_asks_for_the_folder_and_the_way_back() {
+    fn the_footer_asks_for_an_import_the_folder_and_the_way_back() {
         let atlas = atlas();
         let m = Measure(&atlas.font);
         let mut screen = ModsScreen::new(427, 240, false, &ModList::default());
@@ -1492,11 +1649,18 @@ mod tests {
                 screen.click(&m, x, y)
             })
             .collect();
-        assert_eq!(actions, [(Action::OpenFolder, true), (Action::Back, true)]);
+        assert_eq!(
+            actions,
+            [
+                (Action::Import, true),
+                (Action::OpenFolder, true),
+                (Action::Back, true)
+            ]
+        );
     }
 
-    /// Literal rectangles, not `geo()` read back: two 150 px buttons 4 px apart, centred, 11 px
-    /// below the footer separator's row (`height - 38`); narrow screens shrink both equally.
+    /// Literal rectangles, not `geo()` read back: three 150 px buttons 4 px apart, centred, 11 px
+    /// below the footer separator's row (`height - 38`); narrow screens shrink them equally.
     #[test]
     fn the_footer_buttons_sit_at_fixed_rectangles() {
         let footer = |w, h| {
@@ -1504,9 +1668,90 @@ mod tests {
                 .geo()
                 .footer
         };
-        assert_eq!(footer(427, 240), [[61, 213, 150, 20], [215, 213, 150, 20]]);
-        // Too narrow for 150 px: (240 - 4) / 2 = 118 each, flush to the edges.
-        assert_eq!(footer(240, 180), [[0, 153, 118, 20], [122, 153, 118, 20]]);
+        assert_eq!(
+            footer(640, 360),
+            [[91, 333, 150, 20], [245, 333, 150, 20], [399, 333, 150, 20]]
+        );
+        // Too narrow for 150 px: (427 - 8) / 3 = 139 each, (240 - 8) / 3 = 77 each.
+        assert_eq!(
+            footer(427, 240),
+            [[1, 213, 139, 20], [144, 213, 139, 20], [287, 213, 139, 20]]
+        );
+        assert_eq!(
+            footer(240, 180),
+            [[0, 153, 77, 20], [81, 153, 77, 20], [162, 153, 77, 20]]
+        );
+    }
+
+    /// The message box stands in for the screen: Yes on the replace question answers with the
+    /// file, No and Done only close it, and nothing under it takes a click meanwhile.
+    #[test]
+    fn the_message_box_asks_before_a_replace_and_says_what_an_import_did() {
+        let atlas = atlas();
+        let m = Measure(&atlas.font);
+        let mut screen = ModsScreen::new(427, 240, false, &ModList::default());
+        let footer = screen.geo().footer;
+        let path = PathBuf::from("downloads/ruby-2.0.hmod");
+        let buttons = |screen: &ModsScreen| {
+            let notice = screen.notice.as_ref().expect("a message box");
+            screen.notice_layout(&m, notice).2
+        };
+        screen.ask_replace(
+            Text::literal("Replace Ruby?"),
+            Text::literal("Ruby 1.0 is in the mods folder."),
+            path.clone(),
+        );
+        assert!(screen.noticing());
+        let (x, y) = centre(footer[2]);
+        assert_eq!(screen.click(&m, x, y), (Action::None, false));
+        let [yes, no] = buttons(&screen)[..] else {
+            panic!("Yes and No")
+        };
+        let draws = screen.draw(&m, (0, 0), 0, 0);
+        let sprites: Vec<_> = draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Sprite { sprite, x, y, w, h, .. } if sprite == "widget/button" => {
+                    Some([*x, *y, *w, *h])
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(sprites.contains(&yes) && sprites.contains(&no));
+        assert!(
+            footer.iter().all(|r| !sprites.contains(r)),
+            "the screen under the message box is not drawn"
+        );
+        let (x, y) = centre(yes);
+        assert_eq!(screen.click(&m, x, y), (Action::Replace(path.clone()), true));
+        assert!(!screen.noticing());
+        screen.ask_replace(Text::literal("Replace?"), Text::literal(""), path);
+        let (x, y) = centre(buttons(&screen)[1]);
+        assert_eq!(screen.click(&m, x, y), (Action::None, true));
+        assert!(!screen.noticing());
+        screen.tell(Text::literal("Mod imported"), Text::literal("Ruby 2.0 is on."));
+        let [done] = buttons(&screen)[..] else {
+            panic!("Done alone")
+        };
+        let (x, y) = centre(done);
+        assert_eq!(screen.click(&m, x, y), (Action::None, true));
+        assert!(!screen.noticing());
+        screen.tell(Text::literal("Couldn't import the mod"), Text::literal("Why."));
+        assert!(screen.dismiss());
+        assert!(!screen.dismiss());
+    }
+
+    /// An imported mod's row is there at once, selected, in the sort the player had.
+    #[test]
+    fn a_relisted_screen_selects_the_imported_mod() {
+        let atlas = atlas();
+        let m = Measure(&atlas.font);
+        let mut screen = ModsScreen::new(427, 240, false, &ModList::default());
+        let (x, y) = centre(screen.geo().sort);
+        screen.click(&m, x, y);
+        let screen = screen.relisted(&mods(&[installed("ruby", "Ruby", None)]), "ruby");
+        assert_eq!(names(&screen), ["Ruby", "Minecraft", "Horizon"]);
+        assert_eq!(screen.current().map(|e| e.id.as_str()), Some("ruby"));
     }
 
     #[test]

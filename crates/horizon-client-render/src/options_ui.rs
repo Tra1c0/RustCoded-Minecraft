@@ -3,6 +3,7 @@
 //! Language and Resource Packs, laid out like vanilla's HeaderAndFooter /
 //! OptionsList screens and drawn with the shared widgets.
 mod draw;
+mod mod_import;
 mod pack_drop;
 
 use std::time::Instant;
@@ -1701,6 +1702,11 @@ pub enum Event {
     /// Data Packs' Open Pack Folder: create the folder if needed and open it.
     OpenDataPackFolder(std::path::PathBuf),
     OpenModFolder,
+    /// The Mods screen's Import Mod...: the game asks for an `.hmod` to import (where it has no
+    /// file dialog, it opens the mods folder).
+    ImportMod,
+    /// Yes on the Mods screen's question: import this `.hmod` over the installed mod.
+    ReplaceMod(std::path::PathBuf),
     /// A link on the Mods screen (Homepage, Issues, a license): confirm and open it.
     OpenLink(String),
     /// A click on the Mods screen's mod id or version: copy it.
@@ -3274,6 +3280,8 @@ impl OptionsUi {
             use crate::mods_screen::Action as Do;
             match action {
                 Do::None => {}
+                Do::Import => events.push(Event::ImportMod),
+                Do::Replace(path) => events.push(Event::ReplaceMod(path)),
                 Do::OpenFolder => events.push(Event::OpenModFolder),
                 Do::Back => events.extend(self.back(s)),
                 Do::Config(i) => {
@@ -4184,6 +4192,11 @@ impl OptionsUi {
         {
             let m = crate::screen_draw::Measure(&atlas.font);
             match key {
+                // The message box's Escape answers No, or Done.
+                K::Escape if p.noticing() => {
+                    p.dismiss();
+                    return Vec::new();
+                }
                 K::Backspace => {
                     p.erase(&m, 1);
                     return Vec::new();

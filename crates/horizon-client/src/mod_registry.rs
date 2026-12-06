@@ -280,6 +280,20 @@ pub fn download(url: &str, max: u64) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
+/// Drops what the browser recorded for these files of `home` (`horizon-mods/<id>.hmod`): a
+/// mod the player imported replaced them (`mod_import`), and the launcher must not update
+/// over it as its own. The caller holds the install lock.
+pub(crate) fn forget(home: &Path, files: &[String]) -> Result<(), String> {
+    let mut list = Installed::load(home)?;
+    let before = list.entries.len();
+    list.entries
+        .retain(|e| !files.iter().any(|file| e["file"] == file.as_str()));
+    if list.entries.len() != before {
+        list.save(home)?;
+    }
+    Ok(())
+}
+
 /// `mod-browser.json`, kept as JSON values so the launcher's entries this
 /// game doesn't model (Modrinth resource packs, ported Java mods) are written
 /// back as they were.

@@ -8875,8 +8875,11 @@ impl Game<'_> {
             self.update_modifiers(winit::keyboard::ModifiersState::empty());
             self.debug_keys.reset();
         }
-        // Pack drops on the resource-pack and Create New World screens.
-        if let WindowEvent::DroppedFile(path) = &event {
+        // Pack drops on the resource-pack and Create New World screens; an `.hmod` on the Mods
+        // screen is imported.
+        if let WindowEvent::DroppedFile(path) = &event
+            && !self.drop_mod_file(path)
+        {
             self.drop_pack_file(path);
         }
         // GLFW never hands a field the keys an input method consumes: while a

@@ -11,6 +11,9 @@ pub mod boot_paint;
 pub mod callgrind;
 #[cfg(target_os = "macos")]
 pub mod file_acl;
+/// The system's Open dialog, for a file the player picks (a mod to import).
+#[cfg(windows)]
+pub mod file_dialog;
 #[cfg(windows)]
 pub mod file_publish;
 pub mod heap_census;

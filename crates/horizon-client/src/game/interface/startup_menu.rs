@@ -483,6 +483,25 @@ impl Loading {
         self.drive_menu_mod_browser();
         self.restart_menu_resources()
     }
+    /// The Mods screen's import, as `Game::import_mod`: the game hasn't loaded its mods yet, so
+    /// an imported mod loads when it next starts.
+    fn import_menu_mod(&mut self, path: &std::path::Path, replace: bool) {
+        let Some(candidate) = super::mod_import::import(
+            &mut self.menu.options,
+            &mut self.settings.mods,
+            &Game::game_dir(),
+            path,
+            replace,
+        ) else {
+            return;
+        };
+        self.settings.save(&Game::options_path());
+        list_menu_mods(&mut self.settings.mods);
+        let (key, args) = super::mod_import::imported_message(&candidate, false);
+        self.menu
+            .options
+            .mod_imported(&self.settings, &candidate.id, key, &args);
+    }
     /// The startup menu's Browse mods, as `Game::drive_mod_browser`.
     fn drive_menu_mod_browser(&mut self) {
         let menu = &mut self.menu;
@@ -668,6 +687,14 @@ impl Loading {
                     let _ = std::fs::create_dir_all(&dir);
                     packs::open_folder(&dir);
                 }
+                Event::ImportMod => {
+                    let window = self.window.clone();
+                    let home = Game::game_dir();
+                    if let Some(path) = super::mod_import::pick(window.as_deref(), &home) {
+                        self.import_menu_mod(&path, false);
+                    }
+                }
+                Event::ReplaceMod(path) => self.import_menu_mod(&path, true),
                 Event::BrowseMods => {
                     let ui = &mut self.menu.options.mod_browser;
                     self.menu.mod_jobs.browse(ui, Game::game_dir());
@@ -1157,6 +1184,12 @@ impl Loading {
             }
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::ModifiersChanged(modifiers) => self.menu.modifiers = modifiers.state(),
+            // An `.hmod` dropped on the Mods screen is imported.
+            WindowEvent::DroppedFile(path)
+                if self.menu.options_open && self.menu.options.takes_mod_import() =>
+            {
+                self.import_menu_mod(&path, false);
+            }
             // `PackSelectionScreen.onFilesDrop`: a pack dropped on the window
             // joins the Create New World screen's data packs.
             WindowEvent::DroppedFile(path) => {
